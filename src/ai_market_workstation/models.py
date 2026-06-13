@@ -345,3 +345,119 @@ class AnalysisResult:
     explainability: ExplainabilitySummary | None = None
     contradictions: tuple[Contradiction, ...] = ()
     provenance: tuple[ProvenanceEntry, ...] = field(default_factory=tuple)
+
+
+class PortfolioQuestionKind(str, Enum):
+    BRIEFING = "briefing"
+    BIGGEST_RISK = "biggest_risk"
+    CHANGES = "changes"
+    ATTENTION = "attention"
+    STRONGEST = "strongest"
+    CLOSEST_TO_SUPPORT = "closest_to_support"
+    HURTING = "hurting"
+    CARRYING = "carrying"
+    RANK_RISK = "rank_risk"
+    RANK_STRENGTH = "rank_strength"
+
+
+@dataclass(frozen=True)
+class PortfolioAnalysisRequest:
+    question: str = ""
+    kind: PortfolioQuestionKind = PortfolioQuestionKind.BRIEFING
+    mode: AnalysisMode = AnalysisMode.DEEP
+    degraded: bool = False
+
+
+@dataclass(frozen=True)
+class PortfolioPositionAssessment:
+    symbol: str
+    quantity: float
+    market_value: float | None
+    pnl: float | None
+    pnl_pct: float | None
+    pnl_source: str
+    concentration_pct: float | None
+    correlation_cluster: str | None
+    latest_price: float | None
+    support: float | None
+    resistance: float | None
+    distance_to_support_pct: float | None
+    technical_score: int | None
+    technical_trend: str | None
+    confidence_score: int
+    confidence_band: str
+    freshness: Freshness
+    data_quality_flags: tuple[str, ...] = ()
+    limitations: tuple[str, ...] = ()
+    analysis: AnalysisResult | None = None
+
+
+@dataclass(frozen=True)
+class PortfolioRankingExplanation:
+    ranking_name: str
+    symbol: str
+    rank: int
+    score: float
+    formula: str
+    included_components: tuple[str, ...]
+    omitted_components: tuple[str, ...]
+    evidence: tuple[str, ...]
+    limitations: tuple[str, ...]
+    plain_english: str
+
+
+@dataclass(frozen=True)
+class PortfolioRankingItem:
+    symbol: str
+    score: float
+    label: str
+    explanation: str
+    evidence: tuple[str, ...]
+    method: str
+    limitations: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class PortfolioRankings:
+    biggest_loss: tuple[PortfolioRankingItem, ...]
+    largest_position: tuple[PortfolioRankingItem, ...]
+    closest_to_support: tuple[PortfolioRankingItem, ...]
+    weakest_technical: tuple[PortfolioRankingItem, ...]
+    strongest_technical: tuple[PortfolioRankingItem, ...]
+    biggest_positive_contributor: tuple[PortfolioRankingItem, ...]
+    biggest_negative_contributor: tuple[PortfolioRankingItem, ...]
+    highest_data_quality_risk: tuple[PortfolioRankingItem, ...]
+    stale_data_risk: tuple[PortfolioRankingItem, ...]
+
+
+@dataclass(frozen=True)
+class PortfolioConfidenceBreakdown:
+    final_score: int
+    band: str
+    data: int
+    portfolio: int
+    technical: int
+    freshness: int
+    coverage: int
+    caps_applied: tuple[str, ...] = ()
+    penalties_applied: tuple[str, ...] = ()
+    reason: str = ""
+
+
+@dataclass(frozen=True)
+class PortfolioAnalysisResult:
+    request: PortfolioAnalysisRequest
+    positions_provider: str
+    positions_freshness: Freshness
+    positions_timestamp: str | None
+    positions_available: bool
+    assessments: tuple[PortfolioPositionAssessment, ...]
+    rankings: PortfolioRankings | None
+    confidence: PortfolioConfidenceBreakdown
+    summary: str
+    biggest_risk: PortfolioRankingItem | None
+    strongest_current_read: PortfolioRankingItem | None
+    attention_first: PortfolioRankingItem | None
+    changed_latest_session: str
+    limitations: tuple[str, ...]
+    sections: dict[str, str]
