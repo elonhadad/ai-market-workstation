@@ -1,19 +1,25 @@
-"""Pure portfolio ranking helpers for PI-1.
-
-This module intentionally has no router, provider, CLI, MCP, or symbol-analysis
-dependencies. It ranks already-built portfolio assessments only.
-"""
+"""Portfolio intelligence foundation and analyzer for PI-1."""
 
 from __future__ import annotations
 
 from collections.abc import Iterable
 
+from ai_market_workstation.analysis import analyze_with_router
+from ai_market_workstation.confidence import confidence_band
 from ai_market_workstation.models import (
+    AnalysisRequest,
+    AnalysisResult,
     Freshness,
+    PortfolioAnalysisRequest,
+    PortfolioAnalysisResult,
+    PortfolioConfidenceBreakdown,
     PortfolioPositionAssessment,
     PortfolioRankingItem,
     PortfolioRankings,
+    Position,
+    ProviderResult,
 )
+from ai_market_workstation.safety import assert_safe_response
 
 PNL_SOURCE_BROKER = "broker_reported"
 PNL_SOURCE_ESTIMATED = "estimated"
@@ -46,6 +52,72 @@ STALE_DATA_WEIGHTS = {
     "active_session_uncertain": 25,
     "delayed_stale": 20,
 }
+
+
+def analyze_portfolio_with_router(
+    request: PortfolioAnalysisRequest,
+    router,
+    memory_store=None,
+) -> PortfolioAnalysisResult:
+    """Analyze current portfolio positions using router data and symbol engine results."""
+
+    positions_result = router.get_positions()
+    if not positions_result.available or positions_result.data is None:
+        return _unavailable_portfolio_result(request, positions_result)
+
+    positions = tuple(positions_result.data)
+    if not positions:
+        return _no_positions_result(request, positions_result)
+
+    analyses: list[AnalysisResult] = []
+    assessments: list[PortfolioPositionAssessment] = []
+    limitations: list[str] = list(positions_result.errors)
+
+    for position in positions:
+        analysis = analyze_with_router(
+            AnalysisRequest(symbol=position.symbol, mode=request.mode, degraded=request.degraded),
+            router,
+            memory_store=memory_store,
+        )
+        analyses.append(analysis)
+        assessment = _assessment_from_analysis(position, analysis)
+        assessments.append(assessment)
+        limitations.extend(assessment.limitations)
+
+    assessment_tuple = tuple(assessments)
+    rankings = build_portfolio_rankings(assessment_tuple)
+    attention = rank_attention_first(assessment_tuple)
+    confidence = _portfolio_confidence(positions_result, assessment_tuple)
+    biggest_risk = attention[0] if attention else None
+    strongest = rankings.strongest_technical[0] if rankings.strongest_technical else None
+    attention_first = attention[0] if attention else None
+    sections = _portfolio_sections(
+        assessments=assessment_tuple,
+        rankings=rankings,
+        attention=attention,
+        confidence=confidence,
+        positions_result=positions_result,
+        limitations=tuple(_dedupe(limitations)),
+    )
+    assert_safe_response(sections)
+
+    return PortfolioAnalysisResult(
+        request=request,
+        positions_provider=positions_result.provider,
+        positions_freshness=positions_result.freshness,
+        positions_timestamp=positions_result.timestamp,
+        positions_available=True,
+        assessments=assessment_tuple,
+        rankings=rankings,
+        confidence=confidence,
+        summary=sections["Portfolio summary"],
+        biggest_risk=biggest_risk,
+        strongest_current_read=strongest,
+        attention_first=attention_first,
+        changed_latest_session="No stored prior portfolio snapshot is available; PI-1 reports current-state rankings only.",
+        limitations=tuple(_dedupe(limitations)),
+        sections=sections,
+    )
 
 
 def build_portfolio_rankings(
@@ -193,6 +265,419 @@ def stale_data_risk_score(assessment: PortfolioPositionAssessment) -> float:
     if assessment.freshness is Freshness.STALE_CACHE:
         flags.add("stale_price")
     return float(sum(STALE_DATA_WEIGHTS.get(flag, 0) for flag in sorted(flags)))
+
+
+def _unavailable_portfolio_result(
+    request: PortfolioAnalysisRequest,
+    positions_result: ProviderResult[list[Position]],
+) -> PortfolioAnalysisResult:
+    limitations = tuple(positions_result.errors or ("Portfolio context is unavailable; no held-position rankings were inferred.",))
+    confidence = PortfolioConfidenceBreakdown(
+        final_score=20,
+        band=confidence_band(20),
+        data=20,
+        portfolio=0,
+        technical=0,
+        freshness=0,
+        coverage=0,
+        caps_applied=("portfolio_unavailable",),
+        penalties_applied=("missing_portfolio:-60",),
+        reason="Portfolio rankings are unavailable because the portfolio provider did not return positions.",
+    )
+    sections = {
+        "Portfolio summary": "Portfolio context is unavailable; no held-position rankings were inferred.",
+        "Data quality and limitations": "; ".join(limitations),
+        "Confidence": f"{confidence.final_score}% - {confidence.band}. {confidence.reason}",
+        "Advisory note": "This is advisory portfolio risk analysis, not an instruction to trade.",
+    }
+    assert_safe_response(sections)
+    return PortfolioAnalysisResult(
+        request=request,
+        positions_provider=positions_result.provider,
+        positions_freshness=positions_result.freshness,
+        positions_timestamp=positions_result.timestamp,
+        positions_available=False,
+        assessments=(),
+        rankings=None,
+        confidence=confidence,
+        summary=sections["Portfolio summary"],
+        biggest_risk=None,
+        strongest_current_read=None,
+        attention_first=None,
+        changed_latest_session="No stored prior portfolio snapshot is available.",
+        limitations=limitations,
+        sections=sections,
+    )
+
+
+def _no_positions_result(
+    request: PortfolioAnalysisRequest,
+    positions_result: ProviderResult[list[Position]],
+) -> PortfolioAnalysisResult:
+    confidence = PortfolioConfidenceBreakdown(
+        final_score=70,
+        band=confidence_band(70),
+        data=80,
+        portfolio=80,
+        technical=0,
+        freshness=_freshness_score(positions_result.freshness),
+        coverage=100,
+        caps_applied=("no_positions:70",),
+        reason="Portfolio provider returned no positions, so no held-position risks were ranked.",
+    )
+    sections = {
+        "Portfolio summary": "No positions were returned by the portfolio provider; no held-position risks were ranked.",
+        "Rankings": "No rankings are available because there are no returned holdings.",
+        "Confidence": f"{confidence.final_score}% - {confidence.band}. {confidence.reason}",
+        "Advisory note": "This is advisory portfolio risk analysis, not an instruction to trade.",
+    }
+    assert_safe_response(sections)
+    return PortfolioAnalysisResult(
+        request=request,
+        positions_provider=positions_result.provider,
+        positions_freshness=positions_result.freshness,
+        positions_timestamp=positions_result.timestamp,
+        positions_available=True,
+        assessments=(),
+        rankings=None,
+        confidence=confidence,
+        summary=sections["Portfolio summary"],
+        biggest_risk=None,
+        strongest_current_read=None,
+        attention_first=None,
+        changed_latest_session="No stored prior portfolio snapshot is available.",
+        limitations=(),
+        sections=sections,
+    )
+
+
+def _assessment_from_analysis(position: Position, analysis: AnalysisResult) -> PortfolioPositionAssessment:
+    has_provider_value = abs(position.market_value) > 0.005 or abs(position.unrealized_pnl) > 0.005
+    market_value = position.market_value if abs(position.market_value) > 0.005 else None
+    pnl = position.unrealized_pnl if has_provider_value else None
+    pnl_pct = position.unrealized_pnl_pct if has_provider_value else None
+    pnl_source = PNL_SOURCE_BROKER if has_provider_value else PNL_SOURCE_UNAVAILABLE
+    concentration_pct = position.concentration_pct if position.concentration_pct else None
+
+    technical = analysis.technical
+    latest_price = _latest_price(analysis)
+    support = technical.support if technical else None
+    resistance = technical.resistance if technical else None
+    distance = _distance_from_values(latest_price, support)
+    flags = _data_quality_flags(analysis, market_value=market_value, pnl=pnl)
+    limitations = _assessment_limitations(analysis, market_value=market_value, pnl=pnl, concentration_pct=concentration_pct)
+
+    return PortfolioPositionAssessment(
+        symbol=position.symbol,
+        quantity=position.quantity,
+        market_value=market_value,
+        pnl=pnl,
+        pnl_pct=pnl_pct,
+        pnl_source=pnl_source,
+        concentration_pct=concentration_pct,
+        correlation_cluster=position.correlation_cluster,
+        latest_price=latest_price,
+        support=support,
+        resistance=resistance,
+        distance_to_support_pct=distance,
+        technical_score=analysis.confidence.technical,
+        technical_trend=technical.trend if technical else None,
+        confidence_score=analysis.confidence.final_score,
+        confidence_band=analysis.confidence.band,
+        freshness=analysis.data_status.price.freshness,
+        data_quality_flags=flags,
+        limitations=limitations,
+        analysis=analysis,
+    )
+
+
+def _portfolio_confidence(
+    positions_result: ProviderResult[list[Position]],
+    assessments: tuple[PortfolioPositionAssessment, ...],
+) -> PortfolioConfidenceBreakdown:
+    if not assessments:
+        return PortfolioConfidenceBreakdown(
+            final_score=70,
+            band=confidence_band(70),
+            data=80,
+            portfolio=80,
+            technical=0,
+            freshness=_freshness_score(positions_result.freshness),
+            coverage=100,
+            caps_applied=("no_positions:70",),
+            reason="No held-position analysis was required because no positions were returned.",
+        )
+
+    scores = sorted(assessment.confidence_score for assessment in assessments)
+    base = scores[len(scores) // 2]
+    max_data_risk = max(data_quality_risk_score(assessment) for assessment in assessments)
+    max_stale_risk = max(stale_data_risk_score(assessment) for assessment in assessments)
+    missing_pnl = sum(1 for assessment in assessments if assessment.pnl is None)
+    missing_support = sum(1 for assessment in assessments if assessment.support is None)
+    penalties: list[str] = []
+    caps: list[str] = []
+
+    final = base
+    if max_data_risk:
+        penalty = min(20, int(max_data_risk // 10))
+        final -= penalty
+        if penalty:
+            penalties.append(f"data_quality_risk:-{penalty}")
+    if missing_pnl == len(assessments):
+        caps.append("all_pnl_unavailable:65")
+    elif missing_pnl:
+        final -= 4
+        penalties.append("some_pnl_unavailable:-4")
+    if missing_support == len(assessments):
+        caps.append("all_support_unavailable:65")
+    elif missing_support:
+        final -= 4
+        penalties.append("some_support_unavailable:-4")
+    if max_stale_risk:
+        caps.append("stale_data_in_portfolio:75")
+
+    if positions_result.freshness is Freshness.STALE_CACHE:
+        caps.append("portfolio_snapshot_stale:70")
+    elif positions_result.freshness is Freshness.UNAVAILABLE:
+        caps.append("portfolio_snapshot_unavailable:40")
+
+    for cap in caps:
+        final = min(final, int(cap.rsplit(":", 1)[1]))
+
+    final = max(0, min(100, final))
+    technical_values = [assessment.technical_score for assessment in assessments if assessment.technical_score is not None]
+    data_score = max(0, min(100, int(100 - min(60, max_data_risk))))
+    freshness_score = max(0, min(100, int(100 - min(70, max_stale_risk))))
+    coverage = int(((len(assessments) - missing_pnl) / len(assessments)) * 100)
+    reason = "Portfolio confidence aggregates per-position confidence and is capped by missing or stale ranking inputs."
+    return PortfolioConfidenceBreakdown(
+        final_score=final,
+        band=confidence_band(final),
+        data=data_score,
+        portfolio=_freshness_score(positions_result.freshness),
+        technical=int(sum(technical_values) / len(technical_values)) if technical_values else 0,
+        freshness=freshness_score,
+        coverage=coverage,
+        caps_applied=tuple(caps),
+        penalties_applied=tuple(penalties),
+        reason=reason,
+    )
+
+
+def _portfolio_sections(
+    *,
+    assessments: tuple[PortfolioPositionAssessment, ...],
+    rankings: PortfolioRankings,
+    attention: tuple[PortfolioRankingItem, ...],
+    confidence: PortfolioConfidenceBreakdown,
+    positions_result: ProviderResult[list[Position]],
+    limitations: tuple[str, ...],
+) -> dict[str, str]:
+    biggest_risk = attention[0] if attention else None
+    strongest = rankings.strongest_technical[0] if rankings.strongest_technical else None
+    negative = rankings.biggest_negative_contributor[0] if rankings.biggest_negative_contributor else None
+    positive = rankings.biggest_positive_contributor[0] if rankings.biggest_positive_contributor else None
+    closest = rankings.closest_to_support[0] if rankings.closest_to_support else None
+    stale = rankings.stale_data_risk[0] if rankings.stale_data_risk else None
+
+    summary = (
+        f"{len(assessments)} held positions were ranked using broker portfolio rows and existing symbol analysis. "
+        "PI-1 reports current-state evidence rankings only; no stored prior portfolio snapshot is available."
+    )
+    sections = {
+        "Portfolio summary": summary,
+        "Biggest risk": _describe_optional_item(biggest_risk),
+        "Attention first": _describe_optional_item(attention[0] if attention else None),
+        "Strongest current read": _describe_optional_item(strongest),
+        "What changed / latest session context": (
+            "No stored prior portfolio snapshot is available; PI-1 cannot make a true yesterday-versus-today comparison."
+        ),
+        "Rankings": _rankings_section(negative=negative, positive=positive, closest=closest, stale=stale),
+        "Per-position table": _positions_table(assessments),
+        "Data quality and limitations": _limitations_section(positions_result, limitations),
+        "Confidence": _confidence_section(confidence),
+        "Advisory note": "This is advisory portfolio risk analysis, not an instruction to trade.",
+    }
+    return sections
+
+
+def _describe_optional_item(item: PortfolioRankingItem | None) -> str:
+    if item is None:
+        return "Unavailable because the required ranking inputs were not available."
+    evidence = " ".join(item.evidence[:3])
+    limitations = " Limitations: " + _join_sentences(item.limitations) + "." if item.limitations else ""
+    return f"{item.symbol}: {item.label}, score {item.score:.2f}. {evidence}{limitations} This is an evidence ranking, not an instruction to trade."
+
+
+def _rankings_section(
+    *,
+    negative: PortfolioRankingItem | None,
+    positive: PortfolioRankingItem | None,
+    closest: PortfolioRankingItem | None,
+    stale: PortfolioRankingItem | None,
+) -> str:
+    lines = []
+    if negative and negative.score > 0:
+        lines.append(f"Largest reported negative contributor: {negative.symbol} ({negative.score:.2f}).")
+    else:
+        lines.append("No reported negative contributor is confirmed from available PnL.")
+    if positive and positive.score > 0:
+        lines.append(f"Largest reported positive contributor: {positive.symbol} ({positive.score:.2f}).")
+    else:
+        lines.append("No reported positive contributor is confirmed from available PnL.")
+    if closest:
+        lines.append(f"Closest to modeled support: {closest.symbol} ({closest.score:.2f}).")
+    if stale and stale.score > 0:
+        lines.append(f"Highest stale-data risk: {stale.symbol} ({stale.score:.2f}).")
+    if not lines:
+        return "No rankings are available because required inputs were unavailable."
+    lines.append("These are evidence rankings, not instructions to trade.")
+    return " ".join(lines)
+
+
+def _positions_table(assessments: tuple[PortfolioPositionAssessment, ...]) -> str:
+    lines = ["Symbol | PnL | PnL source | Market value | Support distance | Technical | Data quality"]
+    for assessment in assessments:
+        distance = distance_to_support_pct(assessment)
+        distance_text = "unavailable" if distance is None else f"{distance:+.1f}%"
+        pnl_text = "unavailable" if assessment.pnl is None else _money(assessment.pnl)
+        market_value_text = "unavailable" if assessment.market_value is None else f"{assessment.market_value:.2f}"
+        technical_text = (
+            "unavailable"
+            if assessment.technical_score is None
+            else f"{assessment.technical_trend or 'unknown'} {assessment.technical_score}/100"
+        )
+        data_quality = ",".join(assessment.data_quality_flags) if assessment.data_quality_flags else assessment.freshness.value
+        lines.append(
+            f"{assessment.symbol} | {pnl_text} | {_pnl_source_label(assessment.pnl_source)} | "
+            f"{market_value_text} | {distance_text} | {technical_text} | {data_quality}"
+        )
+    return "\n".join(lines)
+
+
+def _limitations_section(
+    positions_result: ProviderResult[list[Position]],
+    limitations: tuple[str, ...],
+) -> str:
+    lines = [
+        f"Portfolio provider: {positions_result.provider}.",
+        f"Portfolio freshness: {positions_result.freshness.value.replace('_', ' ')}.",
+    ]
+    if limitations:
+        lines.append("Limitations: " + _join_sentences(_dedupe(limitations)) + ".")
+    else:
+        lines.append("No major portfolio-level limitations were detected.")
+    return " ".join(lines)
+
+
+def _confidence_section(confidence: PortfolioConfidenceBreakdown) -> str:
+    parts = [
+        f"{confidence.final_score}% - {confidence.band}.",
+        confidence.reason,
+        f"Data {confidence.data}%, portfolio {confidence.portfolio}%, technical {confidence.technical}%, freshness {confidence.freshness}%, coverage {confidence.coverage}%.",
+    ]
+    if confidence.caps_applied:
+        parts.append("Caps applied: " + ", ".join(confidence.caps_applied) + ".")
+    if confidence.penalties_applied:
+        parts.append("Penalties applied: " + ", ".join(confidence.penalties_applied) + ".")
+    return " ".join(parts)
+
+
+def _latest_price(analysis: AnalysisResult) -> float | None:
+    quote = analysis.data_status.price.data
+    if quote:
+        return quote.last
+    if analysis.technical and analysis.technical.latest_close is not None:
+        return analysis.technical.latest_close
+    return None
+
+
+def _distance_from_values(latest_price: float | None, support: float | None) -> float | None:
+    if latest_price is None or support is None or latest_price <= 0 or support <= 0:
+        return None
+    return ((latest_price - support) / latest_price) * 100
+
+
+def _data_quality_flags(
+    analysis: AnalysisResult,
+    *,
+    market_value: float | None,
+    pnl: float | None,
+) -> tuple[str, ...]:
+    flags: list[str] = []
+    data_status = analysis.data_status
+    price = data_status.price
+    candles = data_status.candles
+    news = data_status.news
+
+    if not price.available:
+        flags.append("unavailable_price")
+    if price.is_fallback:
+        flags.append("fallback_price")
+    if price.cached:
+        flags.append("cached_price")
+    if price.freshness is Freshness.STALE_CACHE:
+        flags.append("stale_price")
+    elif price.freshness is Freshness.DELAYED:
+        flags.append("delayed_price")
+    elif price.freshness is Freshness.HISTORICAL_ONLY:
+        flags.append("historical_only_candles")
+    if candles and candles.is_fallback:
+        flags.append("fallback_candles")
+    if candles and candles.cached:
+        flags.append("cached_candles")
+    if not news.available:
+        flags.append("missing_news")
+    if not data_status.volume_reliable:
+        flags.append("missing_volume")
+    if not data_status.extended_hours_available:
+        flags.append("missing_extended_hours")
+    if market_value is None:
+        flags.append("missing_market_value")
+    if pnl is None:
+        flags.append("missing_pnl")
+    for limitation in data_status.limitations:
+        lowered = limitation.lower()
+        if "latest candle" in lowered and "old" in lowered:
+            flags.append("stale_candles")
+        if "timestamp could not be parsed" in lowered:
+            flags.append("timestamp_parse_failed")
+        if "active-session data freshness is uncertain" in lowered:
+            flags.append("active_session_uncertain")
+    return tuple(_dedupe(flags))
+
+
+def _assessment_limitations(
+    analysis: AnalysisResult,
+    *,
+    market_value: float | None,
+    pnl: float | None,
+    concentration_pct: float | None,
+) -> tuple[str, ...]:
+    limitations = list(analysis.data_status.limitations)
+    if market_value is None:
+        limitations.append("Market value is unavailable; it was not treated as zero.")
+    if pnl is None:
+        limitations.append("Broker-reported PnL is unavailable; it was not treated as zero.")
+    if concentration_pct is None:
+        limitations.append("Concentration is unavailable.")
+    if analysis.position and not analysis.position.correlation_cluster:
+        limitations.append("Correlation cluster is unavailable.")
+    return tuple(_dedupe(limitations))
+
+
+def _freshness_score(freshness: Freshness) -> int:
+    if freshness is Freshness.REALTIME:
+        return 95
+    if freshness is Freshness.DELAYED:
+        return 78
+    if freshness is Freshness.RECENT_CACHE:
+        return 72
+    if freshness is Freshness.STALE_CACHE:
+        return 55
+    if freshness is Freshness.HISTORICAL_ONLY:
+        return 50
+    return 20
 
 
 def _loss_item(assessment: PortfolioPositionAssessment, *, label: str) -> PortfolioRankingItem:
@@ -669,3 +1154,6 @@ def _dedupe(values: Iterable[str]) -> tuple[str, ...]:
             result.append(value)
     return tuple(result)
 
+
+def _join_sentences(values: Iterable[str]) -> str:
+    return "; ".join(value.rstrip(".") for value in values)
