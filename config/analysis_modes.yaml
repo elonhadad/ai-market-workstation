@@ -1,0 +1,40 @@
+analysis_modes:
+  fast:
+    description: Quick risk-oriented answer with minimal latency.
+    routing_preference:
+      - recent_cache
+      - delayed
+      - cheaper_provider
+    include:
+      - fast_read
+      - risk_level
+      - data_status
+      - main_danger
+      - key_support
+      - recovery_signal
+      - confidence
+    memory_retrieval: recent_high_confidence_only
+    narrative_depth: light
+
+  deep:
+    description: Full multi-source analysis with richer explainability.
+    routing_preference:
+      - reliable_provider
+      - fresh_data
+      - broader_context
+    include:
+      - summary
+      - confidence
+      - data_status
+      - position_or_non_held_context
+      - technical_picture
+      - news_and_sector_context
+      - extended_hours_context
+      - narrative_context
+      - market_memory_context
+      - contradictions
+      - missing_data
+      - scenarios
+      - risk_notes
+    memory_retrieval: symbol_group_narrative_and_pattern_history
+    narrative_depth: full

@@ -1,0 +1,41 @@
+risk_profiles:
+  conservative:
+    description: Protect capital and existing profit first.
+    max_confidence_without_realtime: 75
+    prefer_warning_levels: true
+    personalize_held_positions: true
+    emphasize_profit_at_risk: true
+    non_held_default_frame: risk_review
+
+  balanced:
+    description: Balance trend continuation with profit protection.
+    max_confidence_without_realtime: 80
+    prefer_warning_levels: true
+    personalize_held_positions: true
+    emphasize_profit_at_risk: true
+    non_held_default_frame: watchlist_review
+
+  aggressive:
+    description: Allow more volatility for potential continuation.
+    max_confidence_without_realtime: 85
+    prefer_warning_levels: false
+    personalize_held_positions: true
+    emphasize_profit_at_risk: false
+    non_held_default_frame: opportunity_review
+
+position_personalization:
+  held_symbols_require:
+    - quantity
+    - average_cost
+    - estimated_pnl
+    - distance_from_key_levels
+    - profit_at_risk
+    - concentration_exposure
+    - correlation_exposure
+  non_held_symbols:
+    require_portfolio_context: false
+    allowed_frames:
+      - watchlist_review
+      - opportunity_review
+      - setup_quality_review
+      - risk_review

@@ -1,0 +1,58 @@
+news_sources:
+  reliability:
+    sec_filing: official
+    company_press_release: official
+    ibkr_news: high
+    reuters: high
+    bloomberg: high
+    ap: high
+    finnhub_syndicated: medium
+    yahoo: medium
+    blog: low
+    social: speculative
+
+  classification:
+    - company_specific
+    - sector
+    - macro
+    - earnings
+    - analyst_action
+    - sec_filing
+    - product
+    - legal
+    - rumor
+    - low_relevance
+
+  quality_penalties:
+    clickbait_or_weak_headline:
+      examples:
+        - whale activity
+        - what's going on
+        - stocks to watch
+        - against competitors
+      confidence_use: reduce_or_ignore_as_catalyst
+    generic_market_roundup:
+      examples:
+        - these stocks are moving
+        - stock market today
+        - premarket movers
+      confidence_use: do_not_treat_as_company_specific
+    provider_company_tag_without_symbol_mention:
+      confidence_use: require_headline_or_body_confirmation_before_company_specific_scoring
+
+  narrative_evidence_types:
+    - news
+    - sector_movement
+    - price_action
+    - volatility
+    - volume
+    - filings
+    - earnings_events
+
+  narrative_persistence:
+    minimum_evidence_types: 2
+    allowed_statuses:
+      - active
+      - fading
+      - contradicted
+      - stale

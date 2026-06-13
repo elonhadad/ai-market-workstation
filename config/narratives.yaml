@@ -1,0 +1,92 @@
+narratives:
+  ai_infrastructure_boom:
+    description: Demand and capital spending tied to AI compute, networking, memory, and power infrastructure.
+    evidence_types:
+      - news
+      - sector_movement
+      - price_action
+      - volume
+
+  ai_infrastructure_rotation:
+    description: Rotation into or out of AI compute, GPU, data-center, HPC, networking, memory, and power-infrastructure exposure.
+    evidence_types:
+      - news
+      - sector_movement
+      - price_action
+      - volume
+
+  memory_recovery_cycle:
+    description: Improving DRAM/NAND pricing, inventory normalization, and memory earnings expectations.
+    evidence_types:
+      - earnings_events
+      - news
+      - sector_movement
+      - price_action
+
+  semiconductor_weakness:
+    description: Broad semiconductor selling pressure, valuation compression, or failed leadership.
+    evidence_types:
+      - sector_movement
+      - price_action
+      - volume
+      - volatility
+
+  risk_off_rotation:
+    description: Market rotation away from higher-beta growth or speculative names.
+    evidence_types:
+      - sector_movement
+      - price_action
+      - volatility
+      - volume
+
+  bitcoin_linked_momentum:
+    description: Moves tied to bitcoin, spot bitcoin ETFs, mining economics, hashrate, or bitcoin-infrastructure risk appetite.
+    evidence_types:
+      - news
+      - sector_movement
+      - price_action
+      - volume
+
+  china_export_fears:
+    description: Export restriction, geopolitics, or China demand concerns affecting exposed companies.
+    evidence_types:
+      - news
+      - filings
+      - sector_movement
+      - price_action
+
+  rate_cut_optimism:
+    description: Risk appetite tied to expectations for easier monetary policy.
+    evidence_types:
+      - macro
+      - sector_movement
+      - price_action
+      - news
+
+  earnings_panic:
+    description: Sharp post-earnings repricing driven by guidance, margins, demand, or positioning.
+    evidence_types:
+      - earnings_events
+      - news
+      - price_action
+      - volume
+
+  macro_driven_selloff:
+    description: Broad selling tied to rates, yields, inflation, Fed expectations, or macro risk appetite.
+    evidence_types:
+      - macro
+      - sector_movement
+      - price_action
+      - news
+
+status:
+  allowed:
+    - active
+    - fading
+    - contradicted
+    - stale
+
+persistence_rules:
+  minimum_evidence_types: 2
+  do_not_treat_as_prediction: true
+  use_for_context_and_explainability: true

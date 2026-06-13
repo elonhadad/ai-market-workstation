@@ -1,0 +1,35 @@
+confidence_caps:
+  delayed_data_only: 85
+  significant_provider_disagreement: 80
+  no_fresh_volume: 75
+  missing_news_and_sector_context: 70
+  stale_cache_primary_source: 65
+
+profile_caps_without_realtime:
+  conservative: 75
+  balanced: 80
+  aggressive: 85
+
+penalties:
+  contradiction:
+    best: 0
+    worst: -20
+  volatility_or_emotional_risk:
+    best: 0
+    worst: -10
+  missing_data:
+    best: 0
+    worst: -20
+  provider_disagreement:
+    best: 0
+    worst: -20
+  missing_volume_confirmation:
+    best: 0
+    worst: -10
+  no_company_specific_catalyst:
+    best: 0
+    worst: -10
+
+non_held_symbols:
+  omit_position_context_score: true
+  do_not_penalize_missing_portfolio_context: true

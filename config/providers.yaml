@@ -1,0 +1,112 @@
+providers:
+  ibkr:
+    enabled: true
+    host: 127.0.0.1
+    port: 4001
+    live_port: 4001
+    paper_port: 4002
+    client_id: 101
+    readonly: true
+    timeout_seconds: 5
+    market_data_type: delayed
+    cost_tier: premium_local
+    fallback_only: false
+    freshness_supported:
+      - realtime
+      - delayed
+      - historical_only
+    reliability_tracking:
+      latency_ms: true
+      failure_rate: true
+      stale_data_frequency: true
+      provider_disagreement: true
+    use_for:
+      - portfolio
+      - positions
+      - historical_candles
+      - delayed_quote
+      - realtime_quote_if_available
+      - broker_news_if_available
+
+  finnhub:
+    enabled: true
+    api_key_env: FINNHUB_API_KEY
+    base_url: https://finnhub.io/api/v1
+    timeout_seconds: 5
+    cost_tier: metered_free_or_paid
+    fallback_only: false
+    freshness_supported:
+      - realtime
+      - delayed
+      - recent_cache
+    reliability_tracking:
+      latency_ms: true
+      failure_rate: true
+      stale_data_frequency: true
+      provider_disagreement: true
+    use_for:
+      - company_news
+      - market_news
+      - fundamentals
+      - earnings
+      - filings_metadata
+      - recommendation_trends
+      - websocket_quotes_if_needed
+
+  yahoo:
+    enabled: true
+    base_url: https://query1.finance.yahoo.com
+    timeout_seconds: 5
+    cost_tier: free_unofficial
+    fallback_only: true
+    label_as: fallback_unofficial
+    freshness_supported:
+      - delayed
+      - recent_cache
+      - stale_cache
+      - historical_only
+    reliability_tracking:
+      latency_ms: true
+      failure_rate: true
+      stale_data_frequency: true
+      provider_disagreement: true
+    use_for:
+      - fallback_quotes
+      - fallback_candles
+      - sector_etfs
+      - emergency_news
+
+  sec:
+    enabled: true
+    cost_tier: free_official
+    fallback_only: false
+    freshness_supported:
+      - delayed
+      - recent_cache
+      - stale_cache
+    reliability_tracking:
+      latency_ms: true
+      failure_rate: true
+      stale_data_frequency: true
+      provider_disagreement: false
+    use_for:
+      - official_filings
+
+routing:
+  default_strategy: cost_aware_with_confidence_floor
+  prefer_cache_when_confidence_impact_is_less_than: 5
+  prefer_delayed_when_realtime_not_required: true
+  escalate_to_realtime_when:
+    - urgent_current_market_question
+    - held_position_has_high_profit_at_risk
+    - provider_disagreement_is_significant
+    - extended_hours_move_is_material
+    - delayed_data_would_change_confidence_band
+
+provenance:
+  store_exact_providers_used: true
+  store_provider_timestamps: true
+  store_freshness: true
+  store_fallback_chain: true
+  store_cached_vs_live_source: true
+  store_confidence_impact_per_provider: true

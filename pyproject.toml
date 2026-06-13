@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ai-market-workstation"
+version = "0.1.0"
+description = "CLI-first advisory AI market intelligence workstation."
+requires-python = ">=3.11"
+dependencies = []
+
+[project.optional-dependencies]
+ibkr = ["ib_insync>=0.9.86"]
+
+[project.scripts]
+ai-market = "ai_market_workstation.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.unittest]
+testpaths = ["tests"]

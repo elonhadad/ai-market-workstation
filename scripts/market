@@ -1,0 +1,135 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SOURCE="${BASH_SOURCE[0]}"
+while [[ -L "$SOURCE" ]]; do
+  DIR="$(cd -P -- "$(dirname -- "$SOURCE")" && pwd)"
+  SOURCE="$(readlink "$SOURCE")"
+  [[ "$SOURCE" != /* ]] && SOURCE="$DIR/$SOURCE"
+done
+SCRIPT_DIR="$(cd -P -- "$(dirname -- "$SOURCE")" && pwd)"
+REPO_DIR="${AI_MARKET_WORKSTATION_ROOT:-$(cd "$SCRIPT_DIR/.." && pwd)}"
+PYTHON="$REPO_DIR/.venv/bin/python"
+DEFAULT_CONFIG="$REPO_DIR/config/providers.yaml"
+
+usage() {
+  cat <<'USAGE'
+Usage: market [--context-symbol SYMBOL] "question"
+
+Examples:
+  market "Check my positions"
+  market "Analyze DRAM"
+  market --context-symbol INTC "Is this breakdown dangerous or noise?"
+  MARKET_PROVIDERS=mock market "Analyze DRAM"
+
+Environment:
+  MARKET_PROVIDERS=configured|mock
+      Provider set to use. Defaults to configured.
+  MARKET_CONFIG=/path/to/providers.yaml
+      Provider config path. Defaults to the project config.
+  AI_MARKET_WORKSTATION_ROOT=/path/to/repo
+      Optional repo path override. Defaults to the parent of this script.
+USAGE
+}
+
+providers="${MARKET_PROVIDERS:-configured}"
+config_path="${MARKET_CONFIG:-$DEFAULT_CONFIG}"
+context_symbols=()
+question_parts=()
+
+while (($#)); do
+  case "$1" in
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    --context-symbol)
+      if (($# < 2)) || [[ -z "${2:-}" ]]; then
+        echo "market: --context-symbol requires a symbol." >&2
+        usage >&2
+        exit 2
+      fi
+      context_symbols+=("$2")
+      shift 2
+      ;;
+    --context-symbol=*)
+      symbol="${1#*=}"
+      if [[ -z "$symbol" ]]; then
+        echo "market: --context-symbol requires a symbol." >&2
+        usage >&2
+        exit 2
+      fi
+      context_symbols+=("$symbol")
+      shift
+      ;;
+    --)
+      shift
+      while (($#)); do
+        question_parts+=("$1")
+        shift
+      done
+      ;;
+    --*)
+      echo "market: unknown option: $1" >&2
+      usage >&2
+      exit 2
+      ;;
+    *)
+      question_parts+=("$1")
+      shift
+      ;;
+  esac
+done
+
+case "$providers" in
+  configured|mock)
+    ;;
+  *)
+    echo "market: MARKET_PROVIDERS must be 'configured' or 'mock'." >&2
+    exit 2
+    ;;
+esac
+
+if ((${#question_parts[@]} == 0)); then
+  echo "market: question is required." >&2
+  usage >&2
+  exit 2
+fi
+
+question="${question_parts[*]}"
+if [[ -z "${question//[[:space:]]/}" ]]; then
+  echo "market: question must not be empty." >&2
+  usage >&2
+  exit 2
+fi
+
+if [[ ! -d "$REPO_DIR" ]]; then
+  echo "market: repository not found at $REPO_DIR." >&2
+  exit 1
+fi
+
+if [[ ! -x "$PYTHON" ]]; then
+  echo "market: project venv Python not found or not executable at $PYTHON." >&2
+  exit 1
+fi
+
+cmd=(
+  "$PYTHON"
+  -m
+  ai_market_workstation.cli
+  ask
+  "$question"
+  --providers
+  "$providers"
+  --config
+  "$config_path"
+)
+
+if ((${#context_symbols[@]} > 0)); then
+  for symbol in "${context_symbols[@]}"; do
+    cmd+=(--context-symbol "$symbol")
+  done
+fi
+
+cd "$REPO_DIR"
+exec "${cmd[@]}"

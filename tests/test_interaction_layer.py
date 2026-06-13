@@ -1,0 +1,210 @@
+from __future__ import annotations
+
+import sys
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+
+from ai_market_workstation.interaction import InteractionIntent, _format_positions, route_query, run_interaction  # noqa: E402
+from ai_market_workstation.models import AnalysisMode, CostTier, Freshness, Position, ProviderCapability, ProviderResult  # noqa: E402
+from ai_market_workstation.safety import SafetyViolation, validate_advisory_text  # noqa: E402
+
+
+class InteractionRoutingTests(unittest.TestCase):
+    def test_extracts_symbol_and_defaults_analysis_to_deep(self) -> None:
+        plan = route_query("Analyze DRAM")
+
+        self.assertEqual(plan.intent, InteractionIntent.ANALYSIS)
+        self.assertEqual(plan.symbols, ("DRAM",))
+        self.assertEqual(plan.mode, AnalysisMode.DEEP)
+
+    def test_infers_deep_for_risk_and_why_move_questions(self) -> None:
+        cases = (
+            "Should I worry about IREN?",
+            "What happened to intc today?",
+            "Is this breakdown dangerous or noise?",
+        )
+
+        self.assertEqual(route_query(cases[0]).symbols, ("IREN",))
+        self.assertEqual(route_query(cases[0]).mode, AnalysisMode.DEEP)
+        self.assertEqual(route_query(cases[1]).symbols, ("INTC",))
+        self.assertEqual(route_query(cases[1]).mode, AnalysisMode.DEEP)
+
+        contextual = route_query(cases[2], context_symbols=("MU",))
+        self.assertEqual(contextual.symbols, ("MU",))
+        self.assertEqual(contextual.mode, AnalysisMode.DEEP)
+
+    def test_infers_fast_for_quick_prompts(self) -> None:
+        plan = route_query("Quick summary for DRAM")
+
+        self.assertEqual(plan.symbols, ("DRAM",))
+        self.assertEqual(plan.mode, AnalysisMode.FAST)
+
+    def test_handles_multiple_symbols_without_duplicates(self) -> None:
+        plan = route_query("Give me the deep read on INTC and MU and intc")
+
+        self.assertEqual(plan.symbols, ("INTC", "MU"))
+        self.assertEqual(plan.mode, AnalysisMode.DEEP)
+
+    def test_routes_positions_request(self) -> None:
+        plan = route_query("Check my positions")
+
+        self.assertEqual(plan.intent, InteractionIntent.POSITIONS)
+        self.assertEqual(plan.symbols, ())
+
+    def test_common_word_now_does_not_route_to_now_ticker(self) -> None:
+        cases = (
+            "What is my biggest risk right now?",
+            "Can I buy now?",
+            "Check now",
+        )
+
+        for query in cases:
+            with self.subTest(query=query):
+                plan = route_query(query)
+                self.assertEqual(plan.intent, InteractionIntent.UNKNOWN)
+                self.assertEqual(plan.symbols, ())
+
+    def test_uppercase_now_routes_when_symbol_like(self) -> None:
+        cases = ("Analyze NOW", "Check NOW", "NOW")
+
+        for query in cases:
+            with self.subTest(query=query):
+                plan = route_query(query)
+                self.assertEqual(plan.intent, InteractionIntent.ANALYSIS)
+                self.assertEqual(plan.symbols, ("NOW",))
+
+
+class InteractionExecutionTests(unittest.TestCase):
+    def test_analysis_uses_existing_engine_and_preserves_disclosures(self) -> None:
+        result = run_interaction("Analyze DRAM", providers="mock")
+
+        self.assertEqual(result.plan.intent, InteractionIntent.ANALYSIS)
+        self.assertIn("Data status", result.output)
+        self.assertIn("Confidence", result.output)
+        self.assertIn("Why confidence is not higher", result.output)
+        self.assertIn("analyze_with_mocks/analyze_with_configured_providers", result.plan.engine_paths[0])
+
+    def test_held_and_non_held_framing_comes_from_engine(self) -> None:
+        held = run_interaction("Analyze INTC", providers="mock")
+        non_held = run_interaction("Analyze PYPL", providers="mock")
+
+        self.assertIn("Quantity: 120", held.output)
+        self.assertIn("Profit at risk", held.output)
+        self.assertIn("not held", non_held.output)
+        self.assertIn("No portfolio context is required", non_held.output)
+
+    def test_multi_symbol_output_runs_one_engine_call_per_symbol(self) -> None:
+        result = run_interaction("Quick read on INTC and MU", providers="mock")
+
+        self.assertEqual(result.plan.symbols, ("INTC", "MU"))
+        self.assertEqual(len(result.analysis_results), 2)
+        self.assertIn("INTC (fast)", result.output)
+        self.assertIn("MU (fast)", result.output)
+
+    def test_positions_request_uses_router_portfolio_provider(self) -> None:
+        result = run_interaction("Check my positions", providers="mock")
+
+        self.assertIn("Positions", result.output)
+        self.assertIn("Provider: mock_portfolio", result.output)
+        self.assertIn("INTC: quantity=120", result.output)
+        self.assertIn("DataRouter.get_positions", result.plan.engine_paths[0])
+
+    def test_configured_degraded_positions_do_not_use_mock_portfolio(self) -> None:
+        result = run_interaction("Check my positions", providers="configured", degraded=True)
+
+        self.assertIn("Provider: portfolio_unavailable", result.output)
+        self.assertIn("Portfolio context is unavailable", result.output)
+        self.assertNotIn("mock_portfolio", result.output)
+        self.assertNotIn("INTC: quantity=120", result.output)
+
+    def test_positions_formatter_labels_zero_provider_values_as_unavailable(self) -> None:
+        provider_result = ProviderResult(
+            provider="ibkr",
+            capability=ProviderCapability.PORTFOLIO,
+            data=[
+                Position(
+                    symbol="DRAM",
+                    quantity=45,
+                    average_cost=53.15,
+                    market_value=0,
+                    unrealized_pnl=0,
+                    unrealized_pnl_pct=0,
+                    snapshot_time="2026-05-13T14:07:10+00:00",
+                    concentration_pct=0,
+                )
+            ],
+            timestamp="2026-05-13T14:07:10+00:00",
+            freshness=Freshness.DELAYED,
+            latency_ms=10,
+            cost_tier=CostTier.PREMIUM_LOCAL,
+            cached=False,
+        )
+
+        output = _format_positions(provider_result)
+
+        self.assertIn("market_value=unavailable", output)
+        self.assertIn("PnL=unavailable (unavailable)", output)
+        self.assertNotIn("Broker-reported PnL=unavailable", output)
+
+    def test_positions_formatter_labels_provider_reported_pnl(self) -> None:
+        provider_result = ProviderResult(
+            provider="ibkr",
+            capability=ProviderCapability.PORTFOLIO,
+            data=[
+                Position(
+                    symbol="DRAM",
+                    quantity=45,
+                    average_cost=53.15,
+                    market_value=2947.50,
+                    unrealized_pnl=555.95,
+                    unrealized_pnl_pct=23.2,
+                    snapshot_time="2026-06-13T17:32:26+00:00",
+                    concentration_pct=0,
+                )
+            ],
+            timestamp="2026-06-13T17:32:26+00:00",
+            freshness=Freshness.DELAYED,
+            latency_ms=10,
+            cost_tier=CostTier.PREMIUM_LOCAL,
+            cached=False,
+        )
+
+        output = _format_positions(provider_result)
+
+        self.assertIn("Broker-reported PnL=+555.95 (+23.2%)", output)
+        self.assertNotIn("unrealized_pnl=+555.95", output)
+
+    def test_degraded_analysis_preserves_fallback_and_confidence_disclosure(self) -> None:
+        result = run_interaction("Quick read on MU", providers="mock", degraded=True)
+
+        self.assertIn("degraded mode", result.output)
+        self.assertIn("fallback provider", result.output)
+        self.assertIn("Confidence", result.output)
+
+    def test_safety_violations_from_engine_are_not_suppressed(self) -> None:
+        with patch("ai_market_workstation.analysis.build_sections") as mock_build:
+            mock_build.return_value = {
+                "Fast read": "Buy shares if it reclaims the level.",
+                "Data status": "Data is available.",
+            }
+            with self.assertRaises(SafetyViolation):
+                run_interaction("Quick read on INTC", providers="mock")
+
+    def test_output_has_no_forbidden_language(self) -> None:
+        result = run_interaction("Analyze DRAM", providers="mock")
+
+        validate_advisory_text(result.output)
+
+    def test_unknown_prompt_does_not_invent_analysis(self) -> None:
+        result = run_interaction("Can you look at this?", providers="mock")
+
+        self.assertEqual(result.plan.intent, InteractionIntent.UNKNOWN)
+        self.assertEqual(result.analysis_results, ())
+        self.assertIn("could not identify a ticker", result.output)
+
+
+if __name__ == "__main__":
+    unittest.main()

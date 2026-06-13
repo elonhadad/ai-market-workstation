@@ -1,0 +1,141 @@
+groups:
+  bitcoin_infrastructure:
+    label: Bitcoin infrastructure / HPC compute
+    symbols:
+      - IREN
+    peers:
+      - CLSK
+      - MARA
+      - RIOT
+      - CORZ
+    sector_etfs:
+      - IBIT
+      - WGMI
+    market_context:
+      - BTC
+      - QQQ
+      - SPY
+    narrative_tags:
+      - bitcoin_linked_momentum
+      - ai_infrastructure_rotation
+
+  memory_semiconductors:
+    label: Memory semiconductors
+    symbols:
+      - MU
+      - DRAM
+      - SNDK
+    peers:
+      - WDC
+      - STX
+      - INTC
+    sector_etfs:
+      - SOXX
+      - SMH
+    market_context:
+      - QQQ
+      - SPY
+    narrative_tags:
+      - memory_recovery_cycle
+      - semiconductor_weakness
+
+  ai_compute_semiconductors:
+    label: AI compute semiconductors
+    symbols:
+      - INTC
+      - NVDA
+      - AMD
+    peers:
+      - MU
+      - SNDK
+      - SMH
+      - SOXX
+    sector_etfs:
+      - SOXX
+      - SMH
+      - SOXL
+    market_context:
+      - QQQ
+      - SPY
+    narrative_tags:
+      - ai_infrastructure_rotation
+      - semiconductor_weakness
+      - china_export_fears
+
+  cloud_software:
+    label: Cloud software
+    symbols:
+      - GOOGL
+      - MSFT
+      - CRM
+      - SNOW
+    peers:
+      - NOW
+      - ORCL
+      - ADBE
+    sector_etfs:
+      - IGV
+      - QQQ
+    market_context:
+      - QQQ
+      - SPY
+    narrative_tags:
+      - ai_infrastructure_rotation
+      - risk_off_rotation
+
+  consumer_payments:
+    label: Consumer payments
+    symbols:
+      - PYPL
+    peers:
+      - SQ
+      - AFRM
+      - V
+      - MA
+    sector_etfs:
+      - QQQ
+      - SPY
+    market_context:
+      - QQQ
+      - SPY
+    narrative_tags:
+      - consumer_spending
+      - risk_off_rotation
+
+correlation_clusters:
+  bitcoin_and_ai_compute:
+    symbols:
+      - IREN
+      - CLSK
+      - MARA
+      - RIOT
+      - CORZ
+    context_symbols:
+      - IBIT
+      - WGMI
+      - BTC
+
+  memory_semiconductors:
+    symbols:
+      - MU
+      - DRAM
+      - SNDK
+    context_symbols:
+      - SOXX
+      - SMH
+
+  semiconductors_and_ai:
+    symbols:
+      - INTC
+      - MU
+      - SNDK
+      - NVDA
+      - AMD
+    context_symbols:
+      - SOXX
+      - SMH
+      - QQQ
+
+watchlist_behavior:
+  analyze_non_held_symbols_without_portfolio_context: true
+  default_non_held_frame: watchlist_review

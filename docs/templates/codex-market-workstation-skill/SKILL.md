@@ -1,0 +1,60 @@
+---
+name: market-workstation
+description: Use automatically for stock, ticker, market, portfolio, position, PnL, IBKR, quote, candle, premarket, after-hours, and held-position risk questions that should use the local AI Market Workstation MCP tools.
+---
+
+# Market Workstation
+
+Use this skill when the user asks about stocks, tickers, market moves, current
+price action, premarket or after-hours activity, portfolio holdings, positions,
+PnL, average cost, market value, IBKR data, quotes, candles, catalysts, or risk.
+
+The local MCP server is the execution boundary. Do not answer these questions
+from model memory.
+
+## Tool Routing
+
+Use the `ai_market_workstation` MCP server tools:
+
+- `check_positions()` for portfolio, holdings, positions, market value, average
+  cost, and PnL questions.
+- `ask_market(question, context_symbol?)` for symbol/ticker/current-market
+  questions.
+- `market_health()` when the user asks whether the workstation/tool connection
+  is available.
+
+If the user asks a follow-up with "this" or "it" and a ticker is clear from the
+conversation, pass that ticker as `context_symbol`.
+
+## Required Behavior
+
+- Preserve the workstation output as the source of truth.
+- Preserve Israel time, freshness, delayed/stale/fallback labels, confidence,
+  confidence caps, missing-data limitations, and advisory-only language.
+- Do not strengthen or simplify the conclusion into a more decisive claim.
+- Do not call IBKR, Finnhub, Yahoo, or providers directly.
+- Do not use web search or model memory as a replacement for the workstation
+  unless the user explicitly asks for external research.
+- Do not create trade plans or executable order instructions.
+- Do not expose or invent trading/order tools.
+
+If the MCP tool is unavailable, say that you cannot access the market
+workstation right now and do not fabricate a market answer.
+
+## Examples
+
+User: `What about DRAM today?`
+
+Action: call `ask_market` with `question="What about DRAM today?"`.
+
+User: `Should I worry about my positions?`
+
+Action: call `check_positions`.
+
+User: `MNTS is dropping premarket, check it`
+
+Action: call `ask_market` with the user's question.
+
+User: `Is this breakdown dangerous or noise?` after discussing INTC.
+
+Action: call `ask_market` with the user's question and `context_symbol="INTC"`.
