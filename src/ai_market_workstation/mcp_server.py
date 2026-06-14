@@ -22,7 +22,8 @@ REPO_ROOT = Path(os.environ.get("AI_MARKET_WORKSTATION_ROOT", Path(__file__).res
 PYTHON = Path(os.environ.get("AI_MARKET_WORKSTATION_PYTHON", REPO_ROOT / ".venv" / "bin" / "python"))
 DEFAULT_CONFIG = REPO_ROOT / "config" / "providers.yaml"
 DEFAULT_PROVIDERS = "configured"
-TOOL_NAMES = frozenset({"ask_market", "check_positions", "market_health"})
+DEFAULT_PORTFOLIO_QUESTION = "What is my biggest risk right now?"
+TOOL_NAMES = frozenset({"ask_market", "portfolio_briefing", "check_positions", "market_health"})
 TOOL_TIMEOUT_SECONDS = int(os.environ.get("AI_MARKET_MCP_TIMEOUT", "120"))
 MAX_QUESTION_LENGTH = 1200
 CONTEXT_SYMBOL_RE = re.compile(r"^[A-Za-z][A-Za-z0-9.\-]{0,14}$")
@@ -123,7 +124,7 @@ def tool_definitions() -> list[JSON]:
             "description": (
                 "Ask the local AI Market Workstation a read-only market question. "
                 "Use for stock/ticker analysis, current market, premarket, after-hours, "
-                "quote, candle, risk, and catalyst questions. The result is the engine "
+                "quote, candle, symbol risk, and catalyst questions. The result is the engine "
                 "output and must remain the source of truth."
             ),
             "inputSchema": {
@@ -145,11 +146,36 @@ def tool_definitions() -> list[JSON]:
             },
         },
         {
+            "name": "portfolio_briefing",
+            "title": "Portfolio Briefing",
+            "description": (
+                "Run a read-only PI-1 portfolio briefing through the existing workstation ask flow. "
+                "Use for portfolio-level risk, ranking, strength, weakness, support proximity, "
+                "attention-first, and what-changed questions. This returns engine output and "
+                "does not call providers directly."
+            ),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "question": {
+                        "type": "string",
+                        "description": (
+                            "Optional portfolio-level question. Defaults to "
+                            "'What is my biggest risk right now?' when omitted."
+                        ),
+                        "minLength": 1,
+                        "maxLength": MAX_QUESTION_LENGTH,
+                    },
+                },
+                "additionalProperties": False,
+            },
+        },
+        {
             "name": "check_positions",
             "title": "Check Portfolio Positions",
             "description": (
-                "Check current portfolio positions through the existing workstation ask flow. "
-                "Use for portfolio, holdings, positions, market value, average cost, and PnL questions."
+                "Check the raw current broker position list through the existing workstation ask flow. "
+                "Use for holdings, positions, market value, average cost, and PnL inventory questions."
             ),
             "inputSchema": {
                 "type": "object",
@@ -179,6 +205,8 @@ def call_tool(name: str, arguments: Mapping[str, Any] | None, *, runner: Runner 
         question = args.get("question")
         context_symbol = args.get("context_symbol")
         return ask_market(question, context_symbol=context_symbol, runner=runner)
+    if name == "portfolio_briefing":
+        return portfolio_briefing(args.get("question"), runner=runner)
     if name == "check_positions":
         return check_positions(runner=runner)
     if name == "market_health":
@@ -201,6 +229,18 @@ def ask_market(question: Any, *, context_symbol: Any = None, runner: Runner = su
 
 def check_positions(*, runner: Runner = subprocess.run) -> ToolResponse:
     command = build_ask_command("Check my positions")
+    return _run_existing_ask(command, runner=runner)
+
+
+def portfolio_briefing(question: Any = None, *, runner: Runner = subprocess.run) -> ToolResponse:
+    if question is None:
+        clean_question = DEFAULT_PORTFOLIO_QUESTION
+    else:
+        clean_question = _validate_question(question, tool_name="portfolio_briefing")
+        if isinstance(clean_question, ToolResponse):
+            return clean_question
+
+    command = build_ask_command(clean_question)
     return _run_existing_ask(command, runner=runner)
 
 
@@ -274,15 +314,15 @@ def _run_existing_ask(command: Sequence[str], *, runner: Runner = subprocess.run
     return ToolResponse(output or "Market workstation ask flow completed with no output.")
 
 
-def _validate_question(question: Any) -> str | ToolResponse:
+def _validate_question(question: Any, *, tool_name: str = "ask_market") -> str | ToolResponse:
     if not isinstance(question, str):
-        return ToolResponse("ask_market requires a string question.", is_error=True)
+        return ToolResponse(f"{tool_name} requires a string question.", is_error=True)
     clean_question = question.strip()
     if not clean_question:
-        return ToolResponse("ask_market requires a non-empty question.", is_error=True)
+        return ToolResponse(f"{tool_name} requires a non-empty question.", is_error=True)
     if len(clean_question) > MAX_QUESTION_LENGTH:
         return ToolResponse(
-            f"ask_market question is too long; maximum length is {MAX_QUESTION_LENGTH} characters.",
+            f"{tool_name} question is too long; maximum length is {MAX_QUESTION_LENGTH} characters.",
             is_error=True,
         )
     return clean_question

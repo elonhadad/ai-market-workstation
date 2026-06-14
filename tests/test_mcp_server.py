@@ -74,6 +74,46 @@ class McpCommandTests(unittest.TestCase):
         self.assertIn("Check my positions", command)
         self.assertNotIn("ibkr", command)
 
+    def test_portfolio_briefing_builds_existing_ask_command(self) -> None:
+        runner = FakeRunner(stdout="portfolio briefing")
+
+        result = mcp_server.portfolio_briefing("Rank my holdings by risk", runner=runner)
+
+        self.assertFalse(result.is_error)
+        command = runner.calls[0]["command"]
+        self.assertEqual(command[:4], [str(mcp_server.PYTHON), "-m", "ai_market_workstation.cli", "ask"])
+        self.assertIn("Rank my holdings by risk", command)
+        self.assertIn("--providers", command)
+        self.assertIn("configured", command)
+        self.assertNotIn("ibkr", command)
+
+    def test_portfolio_briefing_defaults_when_question_missing(self) -> None:
+        runner = FakeRunner()
+
+        mcp_server.portfolio_briefing(runner=runner)
+
+        command = runner.calls[0]["command"]
+        self.assertIn("What is my biggest risk right now?", command)
+        self.assertNotIn("ibkr", command)
+
+    def test_portfolio_briefing_rejects_invalid_question(self) -> None:
+        runner = FakeRunner()
+
+        result = mcp_server.portfolio_briefing(123, runner=runner)
+
+        self.assertTrue(result.is_error)
+        self.assertIn("portfolio_briefing requires a string question", result.text)
+        self.assertEqual(runner.calls, [])
+
+    def test_portfolio_briefing_rejects_oversized_question(self) -> None:
+        runner = FakeRunner()
+
+        result = mcp_server.portfolio_briefing("x" * (mcp_server.MAX_QUESTION_LENGTH + 1), runner=runner)
+
+        self.assertTrue(result.is_error)
+        self.assertIn("portfolio_briefing question is too long", result.text)
+        self.assertEqual(runner.calls, [])
+
     def test_market_health_uses_existing_ask_flow_with_engine_path(self) -> None:
         runner = FakeRunner(stdout="positions output")
 
@@ -113,9 +153,18 @@ class McpProtocolTests(unittest.TestCase):
         response = mcp_server.handle_message({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
 
         tool_names = [tool["name"] for tool in response["result"]["tools"]]
-        self.assertEqual(tool_names, ["ask_market", "check_positions", "market_health"])
+        self.assertEqual(tool_names, ["ask_market", "portfolio_briefing", "check_positions", "market_health"])
         self.assertNotIn("trade", " ".join(tool_names))
         self.assertNotIn("order", " ".join(tool_names))
+
+    def test_tool_names_and_descriptions_have_no_trading_terms(self) -> None:
+        text = " ".join(
+            f"{tool['name']} {tool['title']} {tool['description']}"
+            for tool in mcp_server.tool_definitions()
+        ).lower()
+
+        self.assertNotIn("trade", text)
+        self.assertNotIn("order", text)
 
     def test_tools_call_returns_mcp_text_content(self) -> None:
         runner = FakeRunner(stdout="engine output")
@@ -133,6 +182,25 @@ class McpProtocolTests(unittest.TestCase):
         result = response["result"]
         self.assertFalse(result["isError"])
         self.assertEqual(result["content"], [{"type": "text", "text": "engine output"}])
+
+    def test_tools_call_portfolio_briefing_defaults_safely(self) -> None:
+        runner = FakeRunner(stdout="portfolio output")
+
+        response = mcp_server.handle_message(
+            {
+                "jsonrpc": "2.0",
+                "id": 30,
+                "method": "tools/call",
+                "params": {"name": "portfolio_briefing", "arguments": {}},
+            },
+            runner=runner,
+        )
+
+        command = runner.calls[0]["command"]
+        self.assertIn("What is my biggest risk right now?", command)
+        result = response["result"]
+        self.assertFalse(result["isError"])
+        self.assertEqual(result["content"], [{"type": "text", "text": "portfolio output"}])
 
     def test_unknown_tool_returns_protocol_error(self) -> None:
         response = mcp_server.handle_message(

@@ -36,7 +36,8 @@ existing `ask` CLI path and returns that output.
 ### `ask_market(question, context_symbol?)`
 
 Use for stock/ticker questions, current-market questions, premarket or
-after-hours checks, catalyst questions, quote/candle context, and risk reads.
+after-hours checks, catalyst questions, quote/candle context, and single-symbol
+risk reads.
 
 Examples:
 
@@ -46,17 +47,41 @@ MNTS is dropping premarket, check it
 Is this breakdown dangerous or noise? context_symbol=INTC
 ```
 
-### `check_positions()`
+### `portfolio_briefing(question?)`
 
-Use for portfolio, holdings, positions, market value, average cost, and PnL
-questions.
+Use for portfolio-level risk, ranking, strength, weakness, attention-first,
+support-proximity, and latest-session context questions. This tool delegates to
+the existing `ask` interaction flow, which routes portfolio-level prompts to the
+PI-1 portfolio analyzer.
+
+If `question` is omitted, the MCP server uses:
+
+```text
+What is my biggest risk right now?
+```
 
 Examples:
 
 ```text
+What is my biggest risk right now?
 Should I worry about my positions?
+Which holding is closest to support?
+Rank my holdings by risk
+What changed since yesterday?
+```
+
+### `check_positions()`
+
+Use for raw broker position inventory: holdings, positions, market value,
+average cost, and PnL fields. This remains a raw positions list, not a
+portfolio ranking or risk briefing.
+
+Examples:
+
+```text
 Check my holdings
 What is my PnL?
+Check my positions
 ```
 
 ### `market_health()`
@@ -91,7 +116,7 @@ args = ["-m", "ai_market_workstation.mcp_server"]
 cwd = "<absolute-path-to-repo>"
 startup_timeout_sec = 10
 tool_timeout_sec = 120
-enabled_tools = ["ask_market", "check_positions", "market_health"]
+enabled_tools = ["ask_market", "portfolio_briefing", "check_positions", "market_health"]
 default_tools_approval_mode = "prompt"
 ```
 
@@ -111,6 +136,7 @@ Confirm that `ai_market_workstation` is listed and exposes:
 
 ```text
 ask_market
+portfolio_briefing
 check_positions
 market_health
 ```
@@ -150,7 +176,8 @@ What is my portfolio PnL?
 Expected routing:
 
 - Stock/ticker/current-market prompt: `ask_market`
-- Portfolio/positions/PnL prompt: `check_positions`
+- Portfolio-level risk/ranking/support/strength prompt: `portfolio_briefing`
+- Raw positions, market value, average cost, and PnL inventory prompt: `check_positions`
 - Tool connectivity prompt: `market_health`
 
 Codex should not ask you to type `market "..."`, should not require `cd` into
@@ -216,8 +243,8 @@ printf '%s\n' \
   | <absolute-path-to-repo>/.venv/bin/python -m ai_market_workstation.mcp_server
 ```
 
-The output should contain the server initialization response and the three tool
-definitions.
+The output should contain the server initialization response and the four tool
+definitions, including `portfolio_briefing`.
 
 ## Rollback
 

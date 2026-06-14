@@ -16,9 +16,11 @@ from model memory.
 
 Use the `ai_market_workstation` MCP server tools:
 
-- `check_positions()` for portfolio, holdings, positions, market value, average
-  cost, and PnL questions.
-- `ask_market(question, context_symbol?)` for symbol/ticker/current-market
+- `portfolio_briefing(question?)` for portfolio-level risk, ranking, strength,
+  weakness, attention-first, support-proximity, and latest-session questions.
+- `check_positions()` for raw portfolio position rows, holdings, market value,
+  average cost, and PnL inventory questions.
+- `ask_market(question, context_symbol?)` for single-symbol/ticker/current-market
   questions.
 - `market_health()` when the user asks whether the workstation/tool connection
   is available.
@@ -49,7 +51,15 @@ Action: call `ask_market` with `question="What about DRAM today?"`.
 
 User: `Should I worry about my positions?`
 
+Action: call `portfolio_briefing` with `question="Should I worry about my positions?"`.
+
+User: `Check my positions`
+
 Action: call `check_positions`.
+
+User: `Which holding is closest to support?`
+
+Action: call `portfolio_briefing` with `question="Which holding is closest to support?"`.
 
 User: `MNTS is dropping premarket, check it`
 
