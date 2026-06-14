@@ -1,0 +1,189 @@
+from __future__ import annotations
+
+import sys
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+
+from ai_market_workstation.models import (  # noqa: E402
+    AnalysisMode,
+    Freshness,
+    PortfolioAnalysisRequest,
+    PortfolioAnalysisResult,
+    PortfolioConfidenceBreakdown,
+    PortfolioPositionAssessment,
+)
+from ai_market_workstation.portfolio import (  # noqa: E402
+    PNL_SOURCE_BROKER,
+    PNL_SOURCE_ESTIMATED,
+    PNL_SOURCE_UNAVAILABLE,
+    build_portfolio_rankings,
+    rank_attention_first,
+)
+from ai_market_workstation.response import format_portfolio_analysis  # noqa: E402
+from ai_market_workstation.safety import validate_advisory_text  # noqa: E402
+
+
+def assessment(
+    symbol: str,
+    *,
+    market_value: float | None,
+    pnl: float | None,
+    pnl_pct: float | None,
+    pnl_source: str,
+    support_distance: float | None,
+    technical_score: int | None = 60,
+    technical_trend: str | None = "mixed",
+    freshness: Freshness = Freshness.DELAYED,
+    flags: tuple[str, ...] = (),
+    limitations: tuple[str, ...] = (),
+) -> PortfolioPositionAssessment:
+    return PortfolioPositionAssessment(
+        symbol=symbol,
+        quantity=10,
+        market_value=market_value,
+        pnl=pnl,
+        pnl_pct=pnl_pct,
+        pnl_source=pnl_source,
+        concentration_pct=5.0,
+        correlation_cluster=None,
+        latest_price=100.0,
+        support=None if support_distance is None else 100.0 - support_distance,
+        resistance=120.0,
+        distance_to_support_pct=support_distance,
+        technical_score=technical_score,
+        technical_trend=technical_trend,
+        confidence_score=65,
+        confidence_band="Medium confidence",
+        freshness=freshness,
+        data_quality_flags=flags,
+        limitations=limitations,
+    )
+
+
+def portfolio_result() -> PortfolioAnalysisResult:
+    assessments = (
+        assessment(
+            "BROK",
+            market_value=5000,
+            pnl=250,
+            pnl_pct=5,
+            pnl_source=PNL_SOURCE_BROKER,
+            support_distance=8,
+            technical_score=72,
+            technical_trend="up",
+        ),
+        assessment(
+            "EST",
+            market_value=2000,
+            pnl=-125,
+            pnl_pct=-6,
+            pnl_source=PNL_SOURCE_ESTIMATED,
+            support_distance=1,
+            technical_score=42,
+            technical_trend="down",
+            freshness=Freshness.STALE_CACHE,
+            flags=("fallback_price", "stale_candles"),
+            limitations=("Price data is stale; ranking may have changed.",),
+        ),
+        assessment(
+            "MISS",
+            market_value=None,
+            pnl=None,
+            pnl_pct=None,
+            pnl_source=PNL_SOURCE_UNAVAILABLE,
+            support_distance=None,
+            technical_score=None,
+            technical_trend=None,
+            flags=("missing_market_value", "missing_pnl"),
+            limitations=(
+                "Market value is unavailable; it was not treated as zero.",
+                "Broker-reported PnL is unavailable; it was not treated as zero.",
+            ),
+        ),
+    )
+    rankings = build_portfolio_rankings(assessments)
+    attention = rank_attention_first(assessments)
+    confidence = PortfolioConfidenceBreakdown(
+        final_score=61,
+        band="Medium confidence",
+        data=70,
+        portfolio=78,
+        technical=57,
+        freshness=60,
+        coverage=66,
+        caps_applied=("stale_data_in_portfolio:75",),
+        penalties_applied=("some_pnl_unavailable:-4",),
+        reason="Portfolio confidence aggregates per-position confidence and is capped by missing or stale ranking inputs.",
+    )
+    return PortfolioAnalysisResult(
+        request=PortfolioAnalysisRequest(question="portfolio formatter", mode=AnalysisMode.DEEP),
+        positions_provider="mock_portfolio",
+        positions_freshness=Freshness.DELAYED,
+        positions_timestamp="2026-06-14T09:00:00+03:00",
+        positions_available=True,
+        assessments=assessments,
+        rankings=rankings,
+        confidence=confidence,
+        summary="3 positions were ranked using broker portfolio rows and existing symbol analysis.",
+        biggest_risk=attention[0],
+        strongest_current_read=rankings.strongest_technical[0],
+        attention_first=attention[0],
+        changed_latest_session="No stored prior portfolio snapshot is available; PI-1 reports current-state rankings only.",
+        limitations=("Price data is stale; ranking may have changed.",),
+        sections={},
+    )
+
+
+class PortfolioFormatterTests(unittest.TestCase):
+    def test_required_sections_appear(self) -> None:
+        output = format_portfolio_analysis(portfolio_result())
+
+        for title in (
+            "Portfolio summary",
+            "Biggest risk",
+            "Attention first",
+            "Strongest holding",
+            "What changed / latest session context",
+            "Rankings",
+            "Per-position table",
+            "Data quality and limitations",
+            "Confidence",
+            "Advisory note",
+        ):
+            self.assertIn(f"{title}\n", output)
+
+    def test_per_position_table_renders_missing_values_as_unavailable(self) -> None:
+        output = format_portfolio_analysis(portfolio_result())
+
+        self.assertIn("MISS | 10.00 | unavailable | unavailable | PnL unavailable | unavailable | unavailable", output)
+        self.assertNotIn("MISS | 10.00 | +0.00", output)
+
+    def test_pnl_source_labels_are_preserved(self) -> None:
+        output = format_portfolio_analysis(portfolio_result())
+
+        self.assertIn("BROK | 10.00 | +5000.00 | +250.00 | Broker-reported PnL", output)
+        self.assertIn("EST | 10.00 | +2000.00 | -125.00 | Estimated PnL", output)
+        self.assertIn("MISS | 10.00 | unavailable | unavailable | PnL unavailable", output)
+
+    def test_confidence_and_limitations_appear(self) -> None:
+        output = format_portfolio_analysis(portfolio_result())
+
+        self.assertIn("61% - Medium confidence", output)
+        self.assertIn("Caps applied: stale_data_in_portfolio:75", output)
+        self.assertIn("Price data is stale; ranking may have changed", output)
+        self.assertIn("fallback price", output)
+        self.assertIn("missing pnl", output)
+
+    def test_output_has_no_forbidden_language(self) -> None:
+        output = format_portfolio_analysis(portfolio_result())
+
+        validate_advisory_text(output)
+        lowered = output.lower()
+        for phrase in ("buy now", "sell now", "stop loss", "place an order", "execute this trade"):
+            self.assertNotIn(phrase, lowered)
+
+
+if __name__ == "__main__":
+    unittest.main()
