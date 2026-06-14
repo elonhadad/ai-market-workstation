@@ -1,0 +1,98 @@
+#!/usr/bin/env python3
+"""Sync the repo Codex skill template into the user-installed skill path."""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import os
+import shutil
+import sys
+from pathlib import Path
+
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+DEFAULT_SOURCE = REPO_ROOT / "docs" / "templates" / "codex-market-workstation-skill" / "SKILL.md"
+TARGET_RELATIVE = Path(".agents") / "skills" / "market-workstation" / "SKILL.md"
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Sync the Codex market-workstation skill template.")
+    parser.add_argument("--check", action="store_true", help="Only check whether the installed skill matches.")
+    args = parser.parse_args(argv)
+
+    source = _source_path()
+    target = _target_path()
+
+    if not source.is_file():
+        print(f"ERROR: source skill template is missing: {source}", file=sys.stderr)
+        return 2
+
+    if args.check:
+        return _check(source, target)
+    return _sync(source, target)
+
+
+def _source_path() -> Path:
+    override = os.environ.get("MARKET_WORKSTATION_SKILL_SOURCE")
+    return Path(override).expanduser() if override else DEFAULT_SOURCE
+
+
+def _target_path() -> Path:
+    home_override = os.environ.get("MARKET_WORKSTATION_SKILL_HOME")
+    home = Path(home_override).expanduser() if home_override else Path.home()
+    return home / TARGET_RELATIVE
+
+
+def _check(source: Path, target: Path) -> int:
+    source_hash = _sha256(source)
+    target_hash = _sha256(target) if target.is_file() else None
+    _print_paths(source, target, source_hash, target_hash)
+
+    if target_hash is None:
+        print("Skill check failed: installed skill is missing.")
+        return 1
+    if source_hash != target_hash:
+        print("Skill check failed: installed skill differs from the repo template.")
+        return 1
+
+    print("Skill check OK: installed skill matches the repo template.")
+    return 0
+
+
+def _sync(source: Path, target: Path) -> int:
+    source_hash = _sha256(source)
+    before_hash = _sha256(target) if target.is_file() else None
+    _print_paths(source, target, source_hash, before_hash)
+
+    target.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(source, target)
+
+    after_hash = _sha256(target)
+    print(f"Target SHA256 after: {after_hash}")
+    if after_hash != source_hash:
+        print("ERROR: copied skill hash does not match source.", file=sys.stderr)
+        return 1
+
+    print("Skill sync OK: installed skill matches the repo template.")
+    print("Reminder: restart Codex after syncing the skill.")
+    return 0
+
+
+def _print_paths(source: Path, target: Path, source_hash: str, target_hash: str | None) -> None:
+    print(f"Source: {source}")
+    print(f"Target: {target}")
+    print(f"Source SHA256: {source_hash}")
+    print(f"Target SHA256 before: {target_hash or 'missing'}")
+
+
+def _sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

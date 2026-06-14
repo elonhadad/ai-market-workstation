@@ -149,15 +149,31 @@ The repo includes a template skill at:
 docs/templates/codex-market-workstation-skill/SKILL.md
 ```
 
-Install it into the user-global Codex skills directory:
+That file is the repo template. Codex reads the user-installed copy at:
 
-```bash
-mkdir -p ~/.agents/skills/market-workstation
-cp <absolute-path-to-repo>/docs/templates/codex-market-workstation-skill/SKILL.md \
-  ~/.agents/skills/market-workstation/SKILL.md
+```text
+~/.agents/skills/market-workstation/SKILL.md
 ```
 
-Restart Codex after installing the skill.
+When the repo template changes, sync it explicitly:
+
+```bash
+scripts/sync-codex-skill
+```
+
+Then restart Codex. Running the sync script does not start, stop, or restart
+Codex automatically.
+
+To check whether the installed skill is stale:
+
+```bash
+scripts/sync-codex-skill --check
+```
+
+`--check` exits with status `0` when the installed skill matches the repo
+template. It exits non-zero when the installed skill is missing or different.
+The sync script prints the source path, target path, and SHA256 hashes before
+and after copying.
 
 The skill is routing guidance. The MCP server remains the execution boundary.
 
@@ -237,7 +253,7 @@ Manual protocol smoke test:
 
 ```bash
 printf '%s\n' \
-  '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"manual","version":"1"}}}' \
+  '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}' \
   '{"jsonrpc":"2.0","method":"notifications/initialized"}' \
   '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' \
   | <absolute-path-to-repo>/.venv/bin/python -m ai_market_workstation.mcp_server
