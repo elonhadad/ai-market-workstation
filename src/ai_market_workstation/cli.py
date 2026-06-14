@@ -91,6 +91,11 @@ def build_parser() -> argparse.ArgumentParser:
     capture.add_argument("--review-note", help="Required note for review snapshots")
     capture.add_argument("--db-path", default=str(DEFAULT_PORTFOLIO_HISTORY_DB), help="Local SQLite history path")
 
+    history = portfolio_subparsers.add_parser("history", help="List local portfolio snapshot metadata")
+    history.add_argument("--db-path", default=str(DEFAULT_PORTFOLIO_HISTORY_DB), help="Local SQLite history path")
+    history.add_argument("--limit", type=int, default=10, help="Maximum snapshots to list")
+    history.add_argument("--verbose", action="store_true", help="Show version and ranking metadata")
+
     ibkr = subparsers.add_parser("ibkr", help="Read-only local IBKR checks")
     ibkr_subparsers = ibkr.add_subparsers(dest="ibkr_command", required=True)
 
@@ -175,6 +180,8 @@ def main(argv: list[str] | None = None) -> int:
 def _handle_portfolio(args: argparse.Namespace) -> int:
     if args.portfolio_command == "capture":
         return _handle_portfolio_capture(args)
+    if args.portfolio_command == "history":
+        return _handle_portfolio_history(args)
     return 2
 
 
@@ -221,6 +228,73 @@ def _print_portfolio_snapshot_capture(*, snapshot_id: int, snapshot, db_path: Pa
     print(f"Ranking count: {len(snapshot.rankings)}")
     print(f"Database path: {db_path}")
     print("Local SQLite snapshot saved only.")
+
+
+def _handle_portfolio_history(args: argparse.Namespace) -> int:
+    db_path = Path(args.db_path)
+    if not db_path.exists():
+        print(f"No portfolio history found at {db_path}.")
+        return 0
+
+    store = PortfolioHistoryStore(db_path)
+    try:
+        metadata = store.list_snapshots_metadata()
+        selected_metadata = metadata[: max(0, args.limit)]
+        snapshots = [
+            store.get_snapshot_by_id(item.snapshot_id)
+            for item in selected_metadata
+        ]
+    except PortfolioHistoryStorageError as exc:
+        print(f"Portfolio history read failed: {exc}", file=sys.stderr)
+        return 1
+
+    if not metadata:
+        print(f"No snapshots captured yet in {db_path}.")
+        return 0
+
+    snapshots = [snapshot for snapshot in snapshots if snapshot is not None]
+    _print_portfolio_history(
+        snapshots=snapshots,
+        db_path=db_path,
+        limit=max(0, args.limit),
+        verbose=args.verbose,
+    )
+    return 0
+
+
+def _print_portfolio_history(*, snapshots, db_path: Path, limit: int, verbose: bool) -> None:
+    print("Portfolio history")
+    print(f"Database path: {db_path}")
+    print(f"Snapshots shown: {len(snapshots)}")
+    print(f"Limit: {limit}")
+    print("ID | Kind | Captured Israel | Market date ET | Session | Scope | Positions | Rankings | Versions")
+    for snapshot in snapshots:
+        version = snapshot.version
+        version_text = (
+            f"schema={version.snapshot_schema_version}, "
+            f"engine={version.engine_version}, "
+            f"confidence={version.confidence_model_version}, "
+            f"pi={version.pi_version}"
+        )
+        print(
+            f"{snapshot.snapshot_id} | {snapshot.snapshot_kind.value} | "
+            f"{snapshot.captured_at_israel} | {snapshot.market_date_et} | "
+            f"{snapshot.market_session} | {snapshot.scope.portfolio_scope_id} | "
+            f"{snapshot.position_count} | {len(snapshot.rankings)} | {version_text}"
+        )
+        if verbose:
+            print(f"  Snapshot schema version: {version.snapshot_schema_version}")
+            print(f"  Engine version: {version.engine_version}")
+            print(f"  Confidence model version: {version.confidence_model_version}")
+            print(f"  PI version: {version.pi_version}")
+            if snapshot.review_note:
+                print(f"  Review note: {snapshot.review_note}")
+            print(f"  Ranking method/version: {_ranking_method_summary(snapshot.rankings)}")
+
+
+def _ranking_method_summary(rankings) -> str:
+    pairs = sorted({f"{ranking.ranking_method}@{ranking.ranking_version}" for ranking in rankings})
+    return ", ".join(pairs) if pairs else "unavailable"
 
 
 def _add_ibkr_options(parser: argparse.ArgumentParser) -> None:
