@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
@@ -109,6 +111,14 @@ class McpCommandTests(unittest.TestCase):
         self.assertIn("Has RGTI moved up in risk ranking?", command)
         self.assertIn("--force-portfolio", command)
         self.assertIn("Portfolio summary", result.text)
+
+    def test_portfolio_briefing_with_ticker_question_returns_portfolio_output(self) -> None:
+        with patch.dict(os.environ, {"MARKET_PROVIDERS": "mock"}):
+            result = mcp_server.portfolio_briefing("Has RGTI moved up in risk ranking?")
+
+        self.assertFalse(result.is_error)
+        self.assertIn("Portfolio summary", result.text)
+        self.assertNotIn("Fast read", result.text)
 
     def test_portfolio_briefing_defaults_when_question_missing(self) -> None:
         runner = FakeRunner()

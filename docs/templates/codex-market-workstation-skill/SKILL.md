@@ -38,6 +38,9 @@ conversation, pass that ticker as `context_symbol`.
 - Do not strengthen or simplify the conclusion into a more decisive claim.
 - Do not convert rankings into ordered trade/action plans. Treat "attention
   first" as risk-review priority, not action priority.
+- Do not assert rank movement, improvement, or deterioration without snapshot
+  evidence from the tool output. If no prior portfolio snapshot is available,
+  say rank movement is unavailable.
 - Do not call IBKR, Finnhub, Yahoo, or providers directly.
 - Do not use web search or model memory as a replacement for the workstation
   unless the user explicitly asks for external research.

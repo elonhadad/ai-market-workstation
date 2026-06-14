@@ -218,6 +218,15 @@ class InteractionExecutionTests(unittest.TestCase):
         self.assertNotIn("Fast read\nRGTI", result.output)
         validate_advisory_text(result.output)
 
+    def test_rank_change_question_does_not_assert_movement_without_snapshot(self) -> None:
+        result = run_interaction("Has RGTI moved up in risk ranking?", providers="mock", force_portfolio=True)
+
+        self.assertIn("No stored prior portfolio snapshot is available", result.output)
+        self.assertIn("current-state rankings only", result.output)
+        self.assertNotIn("RGTI has moved up", result.output)
+        self.assertNotIn("moved up in risk ranking", result.output.lower())
+        self.assertNotIn("rank movement", result.output.lower())
+
     def test_unforced_same_question_remains_symbol_analysis(self) -> None:
         result = run_interaction("Has RGTI moved up in risk ranking?", providers="mock")
 
