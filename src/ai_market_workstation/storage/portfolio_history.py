@@ -96,6 +96,121 @@ class PortfolioHistoryStore:
             ) from exc
         return None if row is None else self.get_snapshot_by_id(int(row["id"]))
 
+    def get_previous_snapshot(self, current: PortfolioSnapshot) -> PortfolioSnapshot | None:
+        if current.snapshot_id is None:
+            return None
+        try:
+            with self._connect() as connection:
+                row = connection.execute(
+                    """
+                    SELECT id
+                    FROM portfolio_history_snapshots
+                    WHERE portfolio_scope_id = ?
+                      AND (
+                        captured_at_utc < ?
+                        OR (captured_at_utc = ? AND id < ?)
+                      )
+                    ORDER BY captured_at_utc DESC, id DESC
+                    LIMIT 1
+                    """,
+                    (
+                        current.scope.portfolio_scope_id,
+                        current.captured_at_utc,
+                        current.captured_at_utc,
+                        current.snapshot_id,
+                    ),
+                ).fetchone()
+        except sqlite3.DatabaseError as exc:
+            raise PortfolioHistoryStorageError(
+                f"Portfolio history database is unavailable or corrupt: {self.db_path}"
+            ) from exc
+        return None if row is None else self.get_snapshot_by_id(int(row["id"]))
+
+    def get_latest_snapshot_for_market_date(
+        self,
+        portfolio_scope_id: str,
+        market_date_et: str,
+        *,
+        before_snapshot: PortfolioSnapshot | None = None,
+    ) -> PortfolioSnapshot | None:
+        before_clause = ""
+        params: list[object] = [portfolio_scope_id, market_date_et]
+        if before_snapshot and before_snapshot.snapshot_id is not None:
+            before_clause = """
+              AND (
+                captured_at_utc < ?
+                OR (captured_at_utc = ? AND id < ?)
+              )
+            """
+            params.extend(
+                [
+                    before_snapshot.captured_at_utc,
+                    before_snapshot.captured_at_utc,
+                    before_snapshot.snapshot_id,
+                ]
+            )
+        try:
+            with self._connect() as connection:
+                row = connection.execute(
+                    f"""
+                    SELECT id
+                    FROM portfolio_history_snapshots
+                    WHERE portfolio_scope_id = ?
+                      AND market_date_et = ?
+                    {before_clause}
+                    ORDER BY captured_at_utc DESC, id DESC
+                    LIMIT 1
+                    """,
+                    tuple(params),
+                ).fetchone()
+        except sqlite3.DatabaseError as exc:
+            raise PortfolioHistoryStorageError(
+                f"Portfolio history database is unavailable or corrupt: {self.db_path}"
+            ) from exc
+        return None if row is None else self.get_snapshot_by_id(int(row["id"]))
+
+    def get_latest_review_snapshot(
+        self,
+        portfolio_scope_id: str,
+        *,
+        before_snapshot: PortfolioSnapshot | None = None,
+    ) -> PortfolioSnapshot | None:
+        before_clause = ""
+        params: list[object] = [portfolio_scope_id, SnapshotKind.REVIEW.value]
+        if before_snapshot and before_snapshot.snapshot_id is not None:
+            before_clause = """
+              AND (
+                captured_at_utc < ?
+                OR (captured_at_utc = ? AND id < ?)
+              )
+            """
+            params.extend(
+                [
+                    before_snapshot.captured_at_utc,
+                    before_snapshot.captured_at_utc,
+                    before_snapshot.snapshot_id,
+                ]
+            )
+        try:
+            with self._connect() as connection:
+                row = connection.execute(
+                    f"""
+                    SELECT id
+                    FROM portfolio_history_snapshots
+                    WHERE portfolio_scope_id = ?
+                      AND snapshot_kind = ?
+                    {before_clause}
+                    ORDER BY captured_at_utc DESC, id DESC
+                    LIMIT 1
+                    """,
+                    tuple(params),
+                ).fetchone()
+        except sqlite3.DatabaseError as exc:
+            raise PortfolioHistoryStorageError(
+                f"Portfolio history database is unavailable or corrupt: {self.db_path}"
+            ) from exc
+        return None if row is None else self.get_snapshot_by_id(int(row["id"]))
+
     def list_snapshots_metadata(
         self,
         portfolio_scope_id: str | None = None,

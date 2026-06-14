@@ -575,3 +575,82 @@ class PortfolioSnapshotMetadata:
     confidence_band: str
     version: PortfolioSnapshotVersionMetadata
     limitations: tuple[str, ...] = field(default_factory=tuple)
+
+
+class PortfolioComparisonBaseline(str, Enum):
+    PREVIOUS = "previous"
+    YESTERDAY = "yesterday"
+    LAST_REVIEW = "last_review"
+
+
+class PortfolioPositionChangeStatus(str, Enum):
+    UNCHANGED = "unchanged"
+    ADDED = "added"
+    REMOVED = "removed"
+
+
+@dataclass(frozen=True)
+class PortfolioComparisonRequest:
+    portfolio_scope_id: str
+    baseline: PortfolioComparisonBaseline = PortfolioComparisonBaseline.PREVIOUS
+    current_snapshot_id: int | None = None
+
+
+@dataclass(frozen=True)
+class PositionChange:
+    canonical_symbol: str
+    status: PortfolioPositionChangeStatus
+    baseline_quantity: float | None
+    current_quantity: float | None
+    quantity_change: float | None
+    quantity_changed: bool
+    broker_pnl_change: float | None
+    broker_pnl_pct_change: float | None
+    market_value_change: float | None
+    support_distance_change_pct: float | None
+    technical_score_change: int | None
+    attention_score_change: float | None
+    data_quality_score_change: float | None
+    confidence_change: int | None
+    broker_pnl_direction: str
+    limitations: tuple[str, ...] = field(default_factory=tuple)
+
+
+@dataclass(frozen=True)
+class RankingChange:
+    ranking_name: PortfolioSnapshotRankName
+    baseline_symbol: str | None
+    current_symbol: str | None
+    baseline_rank: int | None
+    current_rank: int | None
+    changed_holder: bool
+    movement_available: bool
+    ranking_method: str | None
+    ranking_version: str | None
+    limitations: tuple[str, ...] = field(default_factory=tuple)
+
+
+@dataclass(frozen=True)
+class ComparisonConfidence:
+    score: int
+    band: str
+    caps_applied: tuple[str, ...] = field(default_factory=tuple)
+    limitations: tuple[str, ...] = field(default_factory=tuple)
+
+
+@dataclass(frozen=True)
+class PortfolioComparisonResult:
+    request: PortfolioComparisonRequest
+    comparable: bool
+    portfolio_scope_id: str
+    current_snapshot_id: int | None
+    baseline_snapshot_id: int | None
+    comparison_interval: str
+    snapshot_count_used: int
+    current_market_date_et: str | None
+    baseline_market_date_et: str | None
+    position_changes: tuple[PositionChange, ...] = field(default_factory=tuple)
+    ranking_changes: tuple[RankingChange, ...] = field(default_factory=tuple)
+    confidence: ComparisonConfidence | None = None
+    limitations: tuple[str, ...] = field(default_factory=tuple)
+    summary: str = ""
