@@ -3,11 +3,15 @@
 from __future__ import annotations
 
 import argparse
+import sys
+from pathlib import Path
 from dataclasses import replace
 
 from ai_market_workstation.analysis import (
     analyze_with_configured_providers,
     analyze_with_mocks,
+    build_configured_router,
+    build_mock_router,
     format_watchlist_summary,
     watchlist_summary_with_configured_providers,
     watchlist_summary_with_mocks,
@@ -21,13 +25,25 @@ from ai_market_workstation.models import (
     AnalysisRequest,
     Candle,
     Position,
+    PortfolioAnalysisRequest,
     ProviderHealth,
     ProviderResult,
     Quote,
+    SnapshotKind,
+)
+from ai_market_workstation.portfolio import analyze_portfolio_with_router
+from ai_market_workstation.portfolio_history import (
+    PortfolioSnapshotCaptureError,
+    build_portfolio_snapshot,
 )
 from ai_market_workstation.providers.ibkr import IbkrProvider
 from ai_market_workstation.response import format_analysis
 from ai_market_workstation.router import DataRouter
+from ai_market_workstation.storage.portfolio_history import (
+    DEFAULT_PORTFOLIO_HISTORY_DB,
+    PortfolioHistoryStorageError,
+    PortfolioHistoryStore,
+)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -60,6 +76,20 @@ def build_parser() -> argparse.ArgumentParser:
     )
     ask.add_argument("--show-engine-path", action="store_true", help="Print the internal engine path used")
     ask.add_argument("--force-portfolio", action="store_true", help=argparse.SUPPRESS)
+
+    portfolio = subparsers.add_parser("portfolio", help="Explicit local portfolio history commands")
+    portfolio_subparsers = portfolio.add_subparsers(dest="portfolio_command", required=True)
+
+    capture = portfolio_subparsers.add_parser("capture", help="Capture a local portfolio snapshot")
+    capture.add_argument("--providers", choices=["mock", "configured"], default="mock")
+    capture.add_argument("--config", default="config/providers.yaml", help="Provider config path")
+    capture.add_argument(
+        "--snapshot-kind",
+        choices=[kind.value for kind in SnapshotKind],
+        default=SnapshotKind.CAPTURE.value,
+    )
+    capture.add_argument("--review-note", help="Required note for review snapshots")
+    capture.add_argument("--db-path", default=str(DEFAULT_PORTFOLIO_HISTORY_DB), help="Local SQLite history path")
 
     ibkr = subparsers.add_parser("ibkr", help="Read-only local IBKR checks")
     ibkr_subparsers = ibkr.add_subparsers(dest="ibkr_command", required=True)
@@ -135,9 +165,62 @@ def main(argv: list[str] | None = None) -> int:
                 print(path)
             print(f"Routing reason: {result.plan.reason}")
         return 0
+    if args.command == "portfolio":
+        return _handle_portfolio(args)
     if args.command == "ibkr":
         return _handle_ibkr(args)
     return 2
+
+
+def _handle_portfolio(args: argparse.Namespace) -> int:
+    if args.portfolio_command == "capture":
+        return _handle_portfolio_capture(args)
+    return 2
+
+
+def _handle_portfolio_capture(args: argparse.Namespace) -> int:
+    router = (
+        build_mock_router()
+        if args.providers == "mock"
+        else build_configured_router(config_path=args.config)
+    )
+    result = analyze_portfolio_with_router(PortfolioAnalysisRequest(), router)
+    store = PortfolioHistoryStore(args.db_path)
+    try:
+        snapshot = build_portfolio_snapshot(
+            result,
+            snapshot_kind=SnapshotKind(args.snapshot_kind),
+            review_note=args.review_note,
+        )
+        store.initialize_database()
+        snapshot_id = store.insert_snapshot(snapshot)
+    except PortfolioSnapshotCaptureError as exc:
+        print(f"Portfolio snapshot capture failed: {exc}", file=sys.stderr)
+        return 1
+    except PortfolioHistoryStorageError as exc:
+        print(f"Portfolio snapshot storage failed: {exc}", file=sys.stderr)
+        return 1
+
+    _print_portfolio_snapshot_capture(
+        snapshot_id=snapshot_id,
+        snapshot=snapshot,
+        db_path=Path(args.db_path),
+    )
+    return 0
+
+
+def _print_portfolio_snapshot_capture(*, snapshot_id: int, snapshot, db_path: Path) -> None:
+    print("Portfolio snapshot captured")
+    print(f"Snapshot id: {snapshot_id}")
+    print(f"Snapshot kind: {snapshot.snapshot_kind.value}")
+    print(f"Captured at UTC: {snapshot.captured_at_utc}")
+    print(f"Captured at Israel: {snapshot.captured_at_israel}")
+    print(f"Market date ET: {snapshot.market_date_et}")
+    print(f"Market session: {snapshot.market_session}")
+    print(f"Position count: {snapshot.position_count}")
+    print(f"Ranking count: {len(snapshot.rankings)}")
+    print(f"Database path: {db_path}")
+    print("Local SQLite snapshot saved only.")
 
 
 def _add_ibkr_options(parser: argparse.ArgumentParser) -> None:
