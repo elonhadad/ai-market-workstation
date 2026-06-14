@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from contextlib import closing
 from enum import Enum
 from pathlib import Path
 from typing import Iterable
@@ -38,7 +39,7 @@ class PortfolioHistoryStore:
             raise PortfolioHistoryStorageError(f"Portfolio history migration is missing: {MIGRATION_PATH}")
         self._ensure_parent_directory()
         try:
-            with self._connect() as connection:
+            with closing(self._connect()) as connection:
                 connection.executescript(MIGRATION_PATH.read_text())
                 connection.commit()
         except sqlite3.DatabaseError as exc:
@@ -69,7 +70,7 @@ class PortfolioHistoryStore:
 
     def get_latest_snapshot(self, portfolio_scope_id: str | None = None) -> PortfolioSnapshot | None:
         try:
-            with self._connect() as connection:
+            with closing(self._connect()) as connection:
                 if portfolio_scope_id is None:
                     row = connection.execute(
                         """
@@ -100,7 +101,7 @@ class PortfolioHistoryStore:
         if current.snapshot_id is None:
             return None
         try:
-            with self._connect() as connection:
+            with closing(self._connect()) as connection:
                 row = connection.execute(
                     """
                     SELECT id
@@ -150,7 +151,7 @@ class PortfolioHistoryStore:
                 ]
             )
         try:
-            with self._connect() as connection:
+            with closing(self._connect()) as connection:
                 row = connection.execute(
                     f"""
                     SELECT id
@@ -192,7 +193,7 @@ class PortfolioHistoryStore:
                 ]
             )
         try:
-            with self._connect() as connection:
+            with closing(self._connect()) as connection:
                 row = connection.execute(
                     f"""
                     SELECT id
@@ -216,7 +217,7 @@ class PortfolioHistoryStore:
         portfolio_scope_id: str | None = None,
     ) -> tuple[PortfolioSnapshotMetadata, ...]:
         try:
-            with self._connect() as connection:
+            with closing(self._connect()) as connection:
                 if portfolio_scope_id is None:
                     rows = connection.execute(
                         """
@@ -243,7 +244,7 @@ class PortfolioHistoryStore:
 
     def get_snapshot_by_id(self, snapshot_id: int) -> PortfolioSnapshot | None:
         try:
-            with self._connect() as connection:
+            with closing(self._connect()) as connection:
                 snapshot_row = connection.execute(
                     """
                     SELECT *

@@ -654,3 +654,92 @@ class PortfolioComparisonResult:
     confidence: ComparisonConfidence | None = None
     limitations: tuple[str, ...] = field(default_factory=tuple)
     summary: str = ""
+
+
+class PortfolioPI3QuestionKind(str, Enum):
+    TREND = "trend"
+    WEEKLY_SUMMARY = "weekly_summary"
+    RECURRING_RISKS = "recurring_risks"
+    HEALTH = "health"
+    REVIEW = "review"
+
+
+class PortfolioTrendWindowPolicy(str, Enum):
+    LOOKBACK_DAYS = "lookback_days"
+    WEEK_TO_DATE = "week_to_date"
+    LAST_COMPLETED_WEEK = "last_completed_week"
+    CUSTOM_MARKET_DATE_RANGE = "custom_market_date_range"
+    ALL_AVAILABLE = "all_available"
+
+
+@dataclass(frozen=True)
+class PortfolioTrendWindowRequest:
+    policy: PortfolioTrendWindowPolicy = PortfolioTrendWindowPolicy.LOOKBACK_DAYS
+    lookback_days: int = 7
+    anchor_market_date_et: str | None = None
+    start_market_date_et: str | None = None
+    end_market_date_et: str | None = None
+    include_intraday_duplicates: bool = False
+
+
+@dataclass(frozen=True)
+class PortfolioPI3VersionMetadata:
+    pi_version: str
+    trend_window_policy_version: str
+    compatibility_model_version: str
+    materiality_model_version: str
+    health_score_version: str | None = None
+
+
+@dataclass(frozen=True)
+class PortfolioPI3Request:
+    portfolio_scope_id: str
+    question: str = ""
+    kind: PortfolioPI3QuestionKind = PortfolioPI3QuestionKind.TREND
+    window: PortfolioTrendWindowRequest = field(default_factory=PortfolioTrendWindowRequest)
+    current_snapshot_id: int | None = None
+
+
+@dataclass(frozen=True)
+class PortfolioTrendWindowSelection:
+    request: PortfolioTrendWindowRequest
+    portfolio_scope_id: str
+    policy_version: str
+    anchor_market_date_et: str | None
+    start_market_date_et: str | None
+    end_market_date_et: str | None
+    snapshots: tuple[PortfolioSnapshot, ...] = field(default_factory=tuple)
+    selected_snapshot_ids: tuple[int | None, ...] = field(default_factory=tuple)
+    excluded_snapshot_ids: tuple[int | None, ...] = field(default_factory=tuple)
+    limitations: tuple[str, ...] = field(default_factory=tuple)
+
+
+@dataclass(frozen=True)
+class PortfolioPI3CompatibilityValidation:
+    model_version: str
+    comparable: bool
+    trend_available: bool
+    rank_trend_available: bool
+    health_movement_available: bool
+    portfolio_scope_id: str | None
+    snapshot_count: int
+    schema_versions: tuple[int, ...] = field(default_factory=tuple)
+    engine_versions: tuple[str, ...] = field(default_factory=tuple)
+    confidence_model_versions: tuple[str, ...] = field(default_factory=tuple)
+    pi_versions: tuple[str, ...] = field(default_factory=tuple)
+    ranking_versions: tuple[str, ...] = field(default_factory=tuple)
+    confidence_caps: tuple[str, ...] = field(default_factory=tuple)
+    blocking_reasons: tuple[str, ...] = field(default_factory=tuple)
+    limitations: tuple[str, ...] = field(default_factory=tuple)
+
+
+@dataclass(frozen=True)
+class PortfolioPI3Result:
+    request: PortfolioPI3Request
+    version: PortfolioPI3VersionMetadata
+    window: PortfolioTrendWindowSelection
+    compatibility: PortfolioPI3CompatibilityValidation
+    result_available: bool
+    summary: str
+    limitations: tuple[str, ...] = field(default_factory=tuple)
+    sections: dict[str, str] = field(default_factory=dict)
