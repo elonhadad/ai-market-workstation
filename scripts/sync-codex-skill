@@ -8,12 +8,24 @@ import hashlib
 import os
 import shutil
 import sys
+import tomllib
 from pathlib import Path
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_SOURCE = REPO_ROOT / "docs" / "templates" / "codex-market-workstation-skill" / "SKILL.md"
 TARGET_RELATIVE = Path(".agents") / "skills" / "market-workstation" / "SKILL.md"
+CODEX_CONFIG_RELATIVE = Path(".codex") / "config.toml"
+MCP_SERVER_NAME = "ai_market_workstation"
+REQUIRED_MCP_TOOLS = (
+    "ask_market",
+    "portfolio_briefing",
+    "capture_portfolio_snapshot",
+    "portfolio_history_status",
+    "portfolio_change_briefing",
+    "check_positions",
+    "market_health",
+)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -28,9 +40,11 @@ def main(argv: list[str] | None = None) -> int:
         print(f"ERROR: source skill template is missing: {source}", file=sys.stderr)
         return 2
 
+    config = _codex_config_path()
+
     if args.check:
-        return _check(source, target)
-    return _sync(source, target)
+        return _check(source, target, config)
+    return _sync(source, target, config)
 
 
 def _source_path() -> Path:
@@ -44,23 +58,38 @@ def _target_path() -> Path:
     return home / TARGET_RELATIVE
 
 
-def _check(source: Path, target: Path) -> int:
+def _codex_config_path() -> Path:
+    config_override = os.environ.get("MARKET_WORKSTATION_CODEX_CONFIG")
+    if config_override:
+        return Path(config_override).expanduser()
+    home_override = os.environ.get("MARKET_WORKSTATION_CODEX_HOME") or os.environ.get(
+        "MARKET_WORKSTATION_SKILL_HOME"
+    )
+    home = Path(home_override).expanduser() if home_override else Path.home()
+    return home / CODEX_CONFIG_RELATIVE
+
+
+def _check(source: Path, target: Path, config: Path) -> int:
     source_hash = _sha256(source)
     target_hash = _sha256(target) if target.is_file() else None
     _print_paths(source, target, source_hash, target_hash)
 
+    status = 0
     if target_hash is None:
         print("Skill check failed: installed skill is missing.")
-        return 1
-    if source_hash != target_hash:
+        status = 1
+    elif source_hash != target_hash:
         print("Skill check failed: installed skill differs from the repo template.")
-        return 1
+        status = 1
+    else:
+        print("Skill check OK: installed skill matches the repo template.")
 
-    print("Skill check OK: installed skill matches the repo template.")
-    return 0
+    if not _check_codex_config(config):
+        status = 1
+    return status
 
 
-def _sync(source: Path, target: Path) -> int:
+def _sync(source: Path, target: Path, config: Path) -> int:
     source_hash = _sha256(source)
     before_hash = _sha256(target) if target.is_file() else None
     _print_paths(source, target, source_hash, before_hash)
@@ -75,6 +104,8 @@ def _sync(source: Path, target: Path) -> int:
         return 1
 
     print("Skill sync OK: installed skill matches the repo template.")
+    if not _sync_codex_config(config):
+        return 1
     print("Reminder: restart Codex after syncing the skill.")
     return 0
 
@@ -84,6 +115,174 @@ def _print_paths(source: Path, target: Path, source_hash: str, target_hash: str 
     print(f"Target: {target}")
     print(f"Source SHA256: {source_hash}")
     print(f"Target SHA256 before: {target_hash or 'missing'}")
+
+
+def _check_codex_config(config: Path) -> bool:
+    print(f"Codex config: {config}")
+    data = _read_toml_config(config)
+    if data is None:
+        _print_required_config_block()
+        return False
+
+    missing = _missing_enabled_tools(data)
+    if missing is None:
+        print(f"Codex MCP config check failed: [{_server_block_name()}] enabled_tools is missing or invalid.")
+        _print_required_enabled_tools()
+        return False
+    if missing:
+        print("Codex MCP config check failed: enabled_tools is missing required tools:")
+        for tool in missing:
+            print(f"- {tool}")
+        _print_required_enabled_tools()
+        return False
+
+    print("Codex MCP config check OK: all required enabled_tools are present.")
+    return True
+
+
+def _sync_codex_config(config: Path) -> bool:
+    print(f"Codex config: {config}")
+    data = _read_toml_config(config)
+    if data is None:
+        _print_required_config_block()
+        return False
+
+    missing = _missing_enabled_tools(data)
+    if missing is None:
+        print(f"Codex MCP config sync failed: [{_server_block_name()}] enabled_tools is missing or invalid.")
+        updated = _replace_or_insert_enabled_tools(config, insert_if_missing=True)
+    elif not missing:
+        print("Codex MCP config OK: all required enabled_tools are present.")
+        return True
+    else:
+        print("Codex MCP config needs enabled_tools update for:")
+        for tool in missing:
+            print(f"- {tool}")
+        updated = _replace_or_insert_enabled_tools(config, insert_if_missing=False)
+
+    if not updated:
+        _print_required_enabled_tools()
+        return False
+
+    verified = _read_toml_config(config)
+    if verified is None or (_missing_enabled_tools(verified) or ()) != ():
+        print("Codex MCP config sync failed: updated config did not verify.", file=sys.stderr)
+        _print_required_enabled_tools()
+        return False
+
+    print("Codex MCP config updated: enabled_tools includes all required market workstation tools.")
+    return True
+
+
+def _read_toml_config(config: Path) -> dict | None:
+    if not config.is_file():
+        print(f"Codex MCP config check failed: config file is missing: {config}")
+        return None
+    try:
+        return tomllib.loads(config.read_text())
+    except tomllib.TOMLDecodeError as exc:
+        print(f"Codex MCP config check failed: config is not valid TOML: {exc}")
+        return None
+
+
+def _missing_enabled_tools(data: dict) -> tuple[str, ...] | None:
+    server = data.get("mcp_servers", {}).get(MCP_SERVER_NAME)
+    if not isinstance(server, dict):
+        return None
+    enabled_tools = server.get("enabled_tools")
+    if not isinstance(enabled_tools, list) or not all(isinstance(tool, str) for tool in enabled_tools):
+        return None
+    return tuple(tool for tool in REQUIRED_MCP_TOOLS if tool not in enabled_tools)
+
+
+def _replace_or_insert_enabled_tools(config: Path, *, insert_if_missing: bool) -> bool:
+    lines = config.read_text().splitlines(keepends=True)
+    block = _find_server_block(lines)
+    if block is None:
+        print(f"Codex MCP config sync failed: missing [{_server_block_name()}] block.")
+        _print_required_config_block()
+        return False
+
+    block_start, block_end = block
+    assignment = _find_enabled_tools_assignment(lines, block_start, block_end)
+    if assignment is None and not insert_if_missing:
+        print(f"Codex MCP config sync failed: [{_server_block_name()}] enabled_tools is missing.")
+        return False
+
+    new_assignment = _enabled_tools_assignment()
+    if assignment is None:
+        insert_at = block_end
+        if insert_at > block_start + 1 and lines[insert_at - 1].strip():
+            new_assignment = ["\n", *new_assignment]
+        lines[insert_at:insert_at] = new_assignment
+    else:
+        start, end = assignment
+        lines[start:end] = new_assignment
+
+    config.write_text("".join(lines))
+    return True
+
+
+def _find_server_block(lines: list[str]) -> tuple[int, int] | None:
+    start = None
+    for index, line in enumerate(lines):
+        if line.strip() == f"[{_server_block_name()}]":
+            start = index
+            break
+    if start is None:
+        return None
+
+    end = len(lines)
+    for index in range(start + 1, len(lines)):
+        stripped = lines[index].strip()
+        if stripped.startswith("[") and stripped.endswith("]"):
+            end = index
+            break
+    return start, end
+
+
+def _find_enabled_tools_assignment(lines: list[str], block_start: int, block_end: int) -> tuple[int, int] | None:
+    for index in range(block_start + 1, block_end):
+        stripped = lines[index].lstrip()
+        if not stripped.startswith("enabled_tools") or "=" not in stripped:
+            continue
+        end = index + 1
+        balance = lines[index].count("[") - lines[index].count("]")
+        while balance > 0 and end < block_end:
+            balance += lines[end].count("[") - lines[end].count("]")
+            end += 1
+        return index, end
+    return None
+
+
+def _enabled_tools_assignment() -> list[str]:
+    lines = ["enabled_tools = [\n"]
+    for index, tool in enumerate(REQUIRED_MCP_TOOLS):
+        comma = "," if index < len(REQUIRED_MCP_TOOLS) - 1 else ""
+        lines.append(f'  "{tool}"{comma}\n')
+    lines.append("]\n")
+    return lines
+
+
+def _print_required_enabled_tools() -> None:
+    print("Required enabled_tools assignment:")
+    print("".join(_enabled_tools_assignment()).rstrip())
+
+
+def _print_required_config_block() -> None:
+    print("Required Codex MCP server block:")
+    print(f"[{_server_block_name()}]")
+    print(f'command = "{REPO_ROOT / ".venv" / "bin" / "python"}"')
+    print('args = ["-m", "ai_market_workstation.mcp_server"]')
+    print(f'cwd = "{REPO_ROOT}"')
+    print("startup_timeout_sec = 10")
+    print("tool_timeout_sec = 120")
+    print("".join(_enabled_tools_assignment()).rstrip())
+    print('default_tools_approval_mode = "prompt"')
+
+
+def _server_block_name() -> str:
+    return f"mcp_servers.{MCP_SERVER_NAME}"
 
 
 def _sha256(path: Path) -> str:

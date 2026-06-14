@@ -102,6 +102,16 @@ Install that template into your user-global Codex skills directory when you want
 Codex to automatically route stock, portfolio, quote, premarket, after-hours,
 PnL, and held-position risk questions to the MCP tools.
 
+After MCP tools or the skill template change, run:
+
+```bash
+scripts/sync-codex-skill
+```
+
+The helper updates the installed skill and validates the
+`ai_market_workstation` `enabled_tools` list in `~/.codex/config.toml`, so Codex
+does not hide newly added tools. Restart Codex after the helper succeeds.
+
 ## Privacy And Security
 
 This workstation can expose private financial information in local output,

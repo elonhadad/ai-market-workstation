@@ -237,11 +237,18 @@ That file is the repo template. Codex reads the user-installed copy at:
 ~/.agents/skills/market-workstation/SKILL.md
 ```
 
-When the repo template changes, sync it explicitly:
+When the repo template or MCP tool list changes, sync it explicitly:
 
 ```bash
 scripts/sync-codex-skill
 ```
+
+The sync helper copies the skill template and checks
+`~/.codex/config.toml` for the `ai_market_workstation` `enabled_tools` list.
+When the MCP server block already exists, the helper updates only that
+`enabled_tools` assignment so all required tools are visible in Codex. If the
+Codex config or server block is missing, it prints the exact block to add and
+exits non-zero.
 
 Then restart Codex. Running the sync script does not start, stop, or restart
 Codex automatically.
@@ -253,9 +260,10 @@ scripts/sync-codex-skill --check
 ```
 
 `--check` exits with status `0` when the installed skill matches the repo
-template. It exits non-zero when the installed skill is missing or different.
-The sync script prints the source path, target path, and SHA256 hashes before
-and after copying.
+template and the Codex MCP config enables every required workstation tool. It
+exits non-zero when the installed skill is missing/different, the Codex config
+is missing, or `enabled_tools` is stale. The sync script prints the source path,
+target path, SHA256 hashes, Codex config path, and any missing tool names.
 
 The skill is routing guidance. The MCP server remains the execution boundary.
 
