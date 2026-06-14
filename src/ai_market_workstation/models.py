@@ -461,3 +461,117 @@ class PortfolioAnalysisResult:
     changed_latest_session: str
     limitations: tuple[str, ...]
     sections: dict[str, str]
+
+
+class SnapshotKind(str, Enum):
+    CAPTURE = "capture"
+    REVIEW = "review"
+    MANUAL_VALIDATION = "manual_validation"
+
+
+class PortfolioSnapshotRankName(str, Enum):
+    ATTENTION_FIRST = "attention_first"
+    BIGGEST_DAMAGE = "biggest_damage"
+    CLOSEST_TO_SUPPORT = "closest_to_support"
+    WEAKEST_TECHNICAL = "weakest_technical"
+    STRONGEST_TECHNICAL = "strongest_technical"
+    LARGEST_EXPOSURE = "largest_exposure"
+    CARRYING_POSITIVE_CONTRIBUTOR = "carrying_positive_contributor"
+
+
+@dataclass(frozen=True)
+class PortfolioScope:
+    portfolio_scope_id: str
+    account_alias_hash: str | None = None
+    label: str | None = None
+
+
+@dataclass(frozen=True)
+class PortfolioSnapshotVersionMetadata:
+    snapshot_schema_version: int
+    engine_version: str
+    confidence_model_version: str
+    pi_version: str
+
+
+@dataclass(frozen=True)
+class PortfolioSnapshotPosition:
+    canonical_symbol: str
+    provider_symbol: str
+    instrument_id: str | None
+    currency: str
+    security_type: str
+    quantity: float
+    market_value: float | None
+    broker_pnl: float | None
+    broker_pnl_pct: float | None
+    pnl_source: str
+    support_distance_pct: float | None
+    support: float | None
+    latest_price: float | None
+    technical_score: int | None
+    technical_trend: str | None
+    attention_score: float | None
+    data_quality_score: float | None
+    health_score_inputs: dict[str, float | None] = field(default_factory=dict)
+    confidence_score: int = 0
+    confidence_band: str = "unavailable"
+    freshness: Freshness = Freshness.UNAVAILABLE
+    data_quality_flags: tuple[str, ...] = field(default_factory=tuple)
+    limitations: tuple[str, ...] = field(default_factory=tuple)
+
+
+@dataclass(frozen=True)
+class PortfolioSnapshotRanking:
+    ranking_name: PortfolioSnapshotRankName
+    ranking_method: str
+    ranking_version: str
+    canonical_symbol: str
+    rank: int
+    score: float
+    label: str
+    evidence: tuple[str, ...] = field(default_factory=tuple)
+    limitations: tuple[str, ...] = field(default_factory=tuple)
+
+
+@dataclass(frozen=True)
+class PortfolioSnapshot:
+    snapshot_id: int | None
+    scope: PortfolioScope
+    snapshot_kind: SnapshotKind
+    review_note: str | None
+    captured_at_utc: str
+    captured_at_israel: str
+    market_date_et: str
+    market_session: str
+    source: str
+    positions_provider: str
+    positions_freshness: Freshness
+    positions_timestamp: str | None
+    position_count: int
+    total_market_value: float | None
+    total_broker_reported_pnl: float | None
+    total_estimated_pnl: float | None
+    portfolio_confidence: int
+    confidence_band: str
+    version: PortfolioSnapshotVersionMetadata
+    limitations: tuple[str, ...] = field(default_factory=tuple)
+    positions: tuple[PortfolioSnapshotPosition, ...] = field(default_factory=tuple)
+    rankings: tuple[PortfolioSnapshotRanking, ...] = field(default_factory=tuple)
+
+
+@dataclass(frozen=True)
+class PortfolioSnapshotMetadata:
+    snapshot_id: int
+    scope: PortfolioScope
+    snapshot_kind: SnapshotKind
+    review_note: str | None
+    captured_at_utc: str
+    captured_at_israel: str
+    market_date_et: str
+    market_session: str
+    position_count: int
+    portfolio_confidence: int
+    confidence_band: str
+    version: PortfolioSnapshotVersionMetadata
+    limitations: tuple[str, ...] = field(default_factory=tuple)
