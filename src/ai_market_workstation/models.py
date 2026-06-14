@@ -734,6 +734,75 @@ class PortfolioPI3CompatibilityValidation:
 
 
 @dataclass(frozen=True)
+class PortfolioHealthComponent:
+    name: str
+    label: str
+    score: float | None
+    weight: float
+    category: str
+    available: bool
+    coverage_driven: bool = False
+    effective_score: float | None = None
+    weighted_score: float | None = None
+    evidence: tuple[str, ...] = field(default_factory=tuple)
+    limitations: tuple[str, ...] = field(default_factory=tuple)
+
+
+@dataclass(frozen=True)
+class PortfolioHealthScore:
+    snapshot_id: int | None
+    score_version: str
+    final_score: float
+    band: str
+    components: tuple[PortfolioHealthComponent, ...]
+    coverage_pct: float
+    available_field_count: int
+    total_field_count: int
+    confidence_caps: tuple[str, ...] = field(default_factory=tuple)
+    limitations: tuple[str, ...] = field(default_factory=tuple)
+
+
+class PortfolioHealthMovementDirection(str, Enum):
+    STRONGER = "stronger"
+    WEAKER = "weaker"
+    MIXED = "mixed"
+    UNCHANGED = "unchanged"
+    COVERAGE_DRIVEN = "coverage_driven"
+    UNAVAILABLE = "unavailable"
+
+
+@dataclass(frozen=True)
+class PortfolioHealthComponentDelta:
+    name: str
+    category: str
+    baseline_score: float | None
+    current_score: float | None
+    delta: float | None
+    material: bool
+    coverage_driven: bool = False
+    baseline_weighted_score: float | None = None
+    current_weighted_score: float | None = None
+    weighted_delta: float | None = None
+
+
+@dataclass(frozen=True)
+class PortfolioHealthMovement:
+    direction: PortfolioHealthMovementDirection
+    movement_available: bool
+    material: bool
+    raw_delta: float | None
+    baseline_band: str | None
+    current_band: str | None
+    band_changed: bool
+    band_change_confirmed: bool
+    coverage_driven: bool
+    component_deltas: tuple[PortfolioHealthComponentDelta, ...] = field(default_factory=tuple)
+    confidence_caps: tuple[str, ...] = field(default_factory=tuple)
+    blocking_reasons: tuple[str, ...] = field(default_factory=tuple)
+    limitations: tuple[str, ...] = field(default_factory=tuple)
+
+
+@dataclass(frozen=True)
 class PortfolioPI3Result:
     request: PortfolioPI3Request
     version: PortfolioPI3VersionMetadata
