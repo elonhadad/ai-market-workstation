@@ -201,6 +201,26 @@ class PortfolioAnalyzerTests(unittest.TestCase):
         self.assertEqual(result.attention_first.symbol, "RISK")
         self.assertIn("current-state evidence rankings", result.summary)
 
+    def test_biggest_risk_prefers_damage_when_attention_first_differs(self) -> None:
+        positions = [
+            position("MNTS", market_value=5000, pnl=-1200, pnl_pct=-24),
+            position("RGTI", market_value=900, pnl=-130, pnl_pct=-12),
+            position("DRAM", market_value=3000, pnl=550, pnl_pct=23),
+        ]
+        router = FakeRouter(positions_result(positions))
+        results = {
+            "MNTS": analysis_result("MNTS", price=100, support=82, technical_score=38, trend="down"),
+            "RGTI": analysis_result("RGTI", price=100, support=99, technical_score=50, trend="up"),
+            "DRAM": analysis_result("DRAM", price=100, support=95, technical_score=72, trend="up"),
+        }
+
+        with patch("ai_market_workstation.portfolio.analyze_with_router", side_effect=lambda request, *_args, **_kwargs: results[request.symbol]):
+            result = analyze_portfolio_with_router(PortfolioAnalysisRequest(), router)
+
+        self.assertEqual(result.biggest_risk.symbol, "MNTS")
+        self.assertEqual(result.rankings.biggest_negative_contributor[0].symbol, "MNTS")
+        self.assertEqual(result.attention_first.symbol, "RGTI")
+
     def test_missing_data_is_disclosed_and_not_treated_as_zero(self) -> None:
         positions = [position("MISS", market_value=0, pnl=0, pnl_pct=0, concentration=0)]
         router = FakeRouter(positions_result(positions))

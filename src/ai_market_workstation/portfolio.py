@@ -88,7 +88,7 @@ def analyze_portfolio_with_router(
     rankings = build_portfolio_rankings(assessment_tuple)
     attention = rank_attention_first(assessment_tuple)
     confidence = _portfolio_confidence(positions_result, assessment_tuple)
-    biggest_risk = attention[0] if attention else None
+    biggest_risk = _first_positive_ranking(rankings.biggest_loss) or (attention[0] if attention else None)
     strongest = rankings.strongest_technical[0] if rankings.strongest_technical else None
     attention_first = attention[0] if attention else None
     sections = _portfolio_sections(
@@ -137,6 +137,13 @@ def build_portfolio_rankings(
         highest_data_quality_risk=rank_highest_data_quality_risk(items, limit=limit),
         stale_data_risk=rank_stale_data_risk(items, limit=limit),
     )
+
+
+def _first_positive_ranking(items: tuple[PortfolioRankingItem, ...]) -> PortfolioRankingItem | None:
+    for item in items:
+        if item.score > 0:
+            return item
+    return None
 
 
 def rank_biggest_loss(

@@ -40,7 +40,7 @@ def freshness_label(freshness: Freshness) -> str:
 def _portfolio_format_sections(result: PortfolioAnalysisResult) -> dict[str, str]:
     return {
         "Portfolio summary": result.summary or _section_or_unavailable(result, "Portfolio summary"),
-        "Biggest risk": _format_portfolio_ranking_item(result.biggest_risk),
+        "Biggest risk": _format_portfolio_risk_lenses(result),
         "Attention first": _format_portfolio_ranking_item(result.attention_first),
         "Strongest holding": _format_portfolio_ranking_item(result.strongest_current_read),
         "What changed / latest session context": (
@@ -81,18 +81,73 @@ def _format_portfolio_ranking_item(item: PortfolioRankingItem | None) -> str:
     return " ".join(parts)
 
 
+def _format_portfolio_risk_lenses(result: PortfolioAnalysisResult) -> str:
+    rankings = result.rankings
+    if rankings is None:
+        return _section_or_default(result, "Biggest risk", "No portfolio risk rankings are available.")
+
+    damage = _first_positive(rankings.biggest_loss)
+    negative = _first_positive(rankings.biggest_negative_contributor)
+    attention = result.attention_first
+    closest = _first_available(rankings.closest_to_support)
+    weakest = _first_available(rankings.weakest_technical)
+    exposure = _first_positive(rankings.largest_position)
+    strongest = result.strongest_current_read
+    positive = _first_positive(rankings.biggest_positive_contributor)
+
+    lens_items = tuple(
+        item
+        for item in (damage, negative, attention, closest, weakest, exposure, strongest, positive)
+        if item is not None
+    )
+    if not lens_items:
+        return "No portfolio risk lens is available from the current inputs."
+
+    symbols = {item.symbol for item in lens_items}
+    parts: list[str] = []
+    if len(symbols) > 1:
+        parts.append("Risk lenses disagree, so PI-1 does not force one single portfolio-risk winner.")
+    else:
+        parts.append(f"Risk lenses currently point to {lens_items[0].symbol}.")
+
+    if damage:
+        parts.append(_lens_sentence("Biggest portfolio damage", damage))
+    if negative:
+        parts.append(_lens_sentence("Biggest negative contributor", negative))
+    if attention:
+        parts.append(_lens_sentence("Attention first", attention))
+    if closest:
+        parts.append(_lens_sentence("Closest to support", closest))
+    if weakest:
+        parts.append(_lens_sentence("Weakest technical", weakest))
+    if exposure:
+        parts.append(_lens_sentence("Largest exposure", exposure))
+    if strongest:
+        parts.append(_lens_sentence("Strongest technical", strongest))
+    if positive:
+        parts.append(_lens_sentence("Carrying portfolio / biggest positive contributor", positive))
+
+    parts.append("These are different risk lenses, not a single trade instruction.")
+    return " ".join(parts)
+
+
+def _lens_sentence(label: str, item: PortfolioRankingItem) -> str:
+    evidence = item.evidence[0].rstrip(".") if item.evidence else f"score {item.score:.2f}"
+    return f"{label}: {item.symbol} ({evidence}; score {item.score:.2f})."
+
+
 def _format_portfolio_rankings(result: PortfolioAnalysisResult) -> str:
     rankings = result.rankings
     if rankings is None:
         return _section_or_default(result, "Rankings", "No portfolio rankings are available.")
 
     rows = [
-        _ranking_line("Biggest reported damage", _first_positive(rankings.biggest_loss)),
-        _ranking_line("Largest reported market value", _first_positive(rankings.largest_position)),
-        _ranking_line("Closest to modeled support", _first_available(rankings.closest_to_support)),
-        _ranking_line("Weakest technical picture", _first_available(rankings.weakest_technical)),
-        _ranking_line("Strongest technical picture", _first_available(rankings.strongest_technical)),
-        _ranking_line("Biggest positive contributor", _first_positive(rankings.biggest_positive_contributor)),
+        _ranking_line("Biggest portfolio damage", _first_positive(rankings.biggest_loss)),
+        _ranking_line("Largest exposure", _first_positive(rankings.largest_position)),
+        _ranking_line("Closest to support", _first_available(rankings.closest_to_support)),
+        _ranking_line("Weakest technical", _first_available(rankings.weakest_technical)),
+        _ranking_line("Strongest technical", _first_available(rankings.strongest_technical)),
+        _ranking_line("Carrying portfolio / biggest positive contributor", _first_positive(rankings.biggest_positive_contributor)),
         _ranking_line("Biggest negative contributor", _first_positive(rankings.biggest_negative_contributor)),
         _ranking_line("Highest data-quality risk", _first_positive(rankings.highest_data_quality_risk)),
         _ranking_line("Highest stale-data risk", _first_positive(rankings.stale_data_risk)),

@@ -136,6 +136,74 @@ def portfolio_result() -> PortfolioAnalysisResult:
     )
 
 
+def risk_lens_result() -> PortfolioAnalysisResult:
+    assessments = (
+        assessment(
+            "MNTS",
+            market_value=5000,
+            pnl=-1200,
+            pnl_pct=-24,
+            pnl_source=PNL_SOURCE_BROKER,
+            support_distance=18,
+            technical_score=38,
+            technical_trend="down",
+        ),
+        assessment(
+            "RGTI",
+            market_value=900,
+            pnl=-130,
+            pnl_pct=-12,
+            pnl_source=PNL_SOURCE_BROKER,
+            support_distance=1,
+            technical_score=50,
+            technical_trend="up",
+        ),
+        assessment(
+            "DRAM",
+            market_value=3000,
+            pnl=550,
+            pnl_pct=23,
+            pnl_source=PNL_SOURCE_BROKER,
+            support_distance=5,
+            technical_score=72,
+            technical_trend="up",
+        ),
+    )
+    rankings = build_portfolio_rankings(assessments)
+    attention = rank_attention_first(assessments)
+    confidence = PortfolioConfidenceBreakdown(
+        final_score=57,
+        band="Medium confidence",
+        data=92,
+        portfolio=78,
+        technical=53,
+        freshness=100,
+        coverage=100,
+        reason="Portfolio confidence aggregates per-position confidence and is capped by missing or stale ranking inputs.",
+    )
+    return PortfolioAnalysisResult(
+        request=PortfolioAnalysisRequest(question="What is my biggest risk right now?", mode=AnalysisMode.DEEP),
+        positions_provider="mock_portfolio",
+        positions_freshness=Freshness.DELAYED,
+        positions_timestamp="2026-06-14T09:00:00+03:00",
+        positions_available=True,
+        assessments=assessments,
+        rankings=rankings,
+        confidence=confidence,
+        summary="3 positions were ranked using broker portfolio rows and existing symbol analysis.",
+        biggest_risk=rankings.biggest_loss[0],
+        strongest_current_read=rankings.strongest_technical[0],
+        attention_first=attention[0],
+        changed_latest_session="No stored prior portfolio snapshot is available; PI-1 reports current-state rankings only.",
+        limitations=(),
+        sections={},
+    )
+
+
+def section_body(output: str, title: str) -> str:
+    return output.split(f"{title}\n", 1)[1].split("\n\n", 1)[0]
+
+
 class PortfolioFormatterTests(unittest.TestCase):
     def test_required_sections_appear(self) -> None:
         output = format_portfolio_analysis(portfolio_result())
@@ -176,8 +244,44 @@ class PortfolioFormatterTests(unittest.TestCase):
         self.assertIn("fallback price", output)
         self.assertIn("missing pnl", output)
 
+    def test_biggest_damage_and_attention_first_can_be_different_symbols(self) -> None:
+        result = risk_lens_result()
+
+        self.assertEqual(result.rankings.biggest_loss[0].symbol, "MNTS")
+        self.assertEqual(result.rankings.biggest_negative_contributor[0].symbol, "MNTS")
+        self.assertEqual(result.attention_first.symbol, "RGTI")
+
+    def test_biggest_risk_section_names_disagreeing_lenses(self) -> None:
+        output = format_portfolio_analysis(risk_lens_result())
+        body = section_body(output, "Biggest risk")
+
+        self.assertIn("Risk lenses disagree", body)
+        self.assertIn("Biggest portfolio damage: MNTS", body)
+        self.assertIn("Biggest negative contributor: MNTS", body)
+        self.assertIn("Attention first: RGTI", body)
+        self.assertIn("Closest to support: RGTI", body)
+        self.assertIn("Weakest technical: MNTS", body)
+        self.assertIn("Largest exposure: MNTS", body)
+
+    def test_biggest_risk_wording_does_not_hide_negative_contributor(self) -> None:
+        output = format_portfolio_analysis(risk_lens_result())
+
+        self.assertIn("Biggest risk\n", output)
+        self.assertIn("Biggest portfolio damage: MNTS", output)
+        self.assertIn("Biggest negative contributor: MNTS", output)
+        self.assertIn("- Biggest portfolio damage: MNTS", output)
+        self.assertIn("- Biggest negative contributor: MNTS", output)
+
     def test_output_has_no_forbidden_language(self) -> None:
         output = format_portfolio_analysis(portfolio_result())
+
+        validate_advisory_text(output)
+        lowered = output.lower()
+        for phrase in ("buy now", "sell now", "stop loss", "place an order", "execute this trade"):
+            self.assertNotIn(phrase, lowered)
+
+    def test_risk_lens_output_has_no_forbidden_language(self) -> None:
+        output = format_portfolio_analysis(risk_lens_result())
 
         validate_advisory_text(output)
         lowered = output.lower()
