@@ -5,6 +5,8 @@ from __future__ import annotations
 from ai_market_workstation.models import (
     AnalysisResult,
     Freshness,
+    PortfolioComparisonResult,
+    PortfolioPositionChangeStatus,
     PortfolioAnalysisResult,
     PortfolioPositionAssessment,
     PortfolioRankingItem,
@@ -33,8 +35,218 @@ def format_portfolio_analysis(result: PortfolioAnalysisResult) -> str:
     return "\n".join(lines).rstrip()
 
 
+def format_portfolio_comparison(result: PortfolioComparisonResult, *, verbose: bool = False) -> str:
+    sections = _portfolio_comparison_sections(result, verbose=verbose)
+    assert_safe_response(sections)
+    lines: list[str] = []
+    for title, body in sections.items():
+        lines.append(title)
+        lines.append(body)
+        lines.append("")
+    return "\n".join(lines).rstrip()
+
+
 def freshness_label(freshness: Freshness) -> str:
     return freshness.value.replace("_", " ")
+
+
+def _portfolio_comparison_sections(result: PortfolioComparisonResult, *, verbose: bool) -> dict[str, str]:
+    return {
+        "Comparison summary": _format_comparison_summary(result),
+        "Baseline/current snapshots": _format_comparison_snapshots(result),
+        "Portfolio health direction": _format_health_direction(result),
+        "Biggest improvements": _format_position_changes(
+            _improvements(result),
+            empty="No stored broker PnL improvement is available from comparable snapshots.",
+        ),
+        "Biggest deteriorations": _format_position_changes(
+            _deteriorations(result),
+            empty="No stored broker PnL deterioration is available from comparable snapshots.",
+        ),
+        "Rank movement": _format_rank_movement(result),
+        "Added/removed positions": _format_added_removed(result),
+        "Quantity changes": _format_quantity_changes(result),
+        "Data/compatibility limitations": _format_comparison_limitations(result, verbose=verbose),
+        "Confidence": _format_comparison_confidence(result),
+        "Advisory note": "Advisory portfolio history context; this is not an instruction.",
+    }
+
+
+def _format_comparison_summary(result: PortfolioComparisonResult) -> str:
+    if not result.comparable:
+        return result.summary or "Portfolio history comparison is unavailable."
+    return (
+        result.summary
+        or (
+            f"Compared stored portfolio snapshot {result.baseline_snapshot_id} "
+            f"to {result.current_snapshot_id} using {result.comparison_interval}."
+        )
+    )
+
+
+def _format_comparison_snapshots(result: PortfolioComparisonResult) -> str:
+    return (
+        f"Baseline snapshot: {_id_or_unavailable(result.baseline_snapshot_id)} "
+        f"market date {_text_or_unavailable(result.baseline_market_date_et)}. "
+        f"Current snapshot: {_id_or_unavailable(result.current_snapshot_id)} "
+        f"market date {_text_or_unavailable(result.current_market_date_et)}. "
+        f"Interval: {result.comparison_interval}. "
+        f"Snapshots used: {result.snapshot_count_used}."
+    )
+
+
+def _format_health_direction(result: PortfolioComparisonResult) -> str:
+    if not result.comparable:
+        return "Unavailable because no comparable stored baseline was available."
+    improvements = len(_improvements(result))
+    deteriorations = len(_deteriorations(result))
+    if improvements and deteriorations:
+        direction = "mixed"
+    elif improvements:
+        direction = "stronger"
+    elif deteriorations:
+        direction = "weaker"
+    else:
+        direction = "unchanged or unavailable"
+    return f"{direction}. Based only on comparable stored broker PnL changes."
+
+
+def _format_position_changes(changes, *, empty: str) -> str:
+    if not changes:
+        return empty
+    lines = []
+    for change in changes[:5]:
+        parts = [
+            change.canonical_symbol,
+            f"broker PnL change {_money_or_unavailable(change.broker_pnl_change)}",
+            f"market value change {_money_or_unavailable(change.market_value_change)}",
+        ]
+        if change.broker_pnl_pct_change is not None:
+            parts.append(f"broker PnL pct change {change.broker_pnl_pct_change:+.2f}%")
+        if change.limitations:
+            parts.append("limitations: " + _join_clean(change.limitations))
+        lines.append("- " + "; ".join(parts) + ".")
+    return "\n".join(lines)
+
+
+def _format_rank_movement(result: PortfolioComparisonResult) -> str:
+    if not result.ranking_changes:
+        return "Rank movement is unavailable because no stored named ranks were compared."
+    lines = []
+    for change in result.ranking_changes:
+        label = change.ranking_name.value.replace("_", " ")
+        if not change.movement_available:
+            limitations = _join_clean(change.limitations) if change.limitations else "not comparable"
+            lines.append(f"- {label}: unavailable ({limitations}).")
+            continue
+        if change.changed_holder:
+            lines.append(
+                f"- {label}: top symbol changed from "
+                f"{_text_or_unavailable(change.baseline_symbol)} to {_text_or_unavailable(change.current_symbol)}."
+            )
+        else:
+            lines.append(
+                f"- {label}: top symbol unchanged at {_text_or_unavailable(change.current_symbol)}."
+            )
+    return "\n".join(lines)
+
+
+def _format_added_removed(result: PortfolioComparisonResult) -> str:
+    added = [
+        change.canonical_symbol
+        for change in result.position_changes
+        if change.status is PortfolioPositionChangeStatus.ADDED
+    ]
+    removed = [
+        change.canonical_symbol
+        for change in result.position_changes
+        if change.status is PortfolioPositionChangeStatus.REMOVED
+    ]
+    if not added and not removed:
+        return "No added or removed positions were found in the compared stored snapshots."
+    parts = []
+    if added:
+        parts.append("Added: " + ", ".join(added) + ".")
+    if removed:
+        parts.append("Removed: " + ", ".join(removed) + ".")
+    return " ".join(parts)
+
+
+def _format_quantity_changes(result: PortfolioComparisonResult) -> str:
+    changed = [change for change in result.position_changes if change.quantity_changed]
+    if not changed:
+        return "No quantity changes were found in comparable stored positions."
+    lines = []
+    for change in changed:
+        lines.append(
+            f"- {change.canonical_symbol}: quantity changed from "
+            f"{_number_or_unavailable(change.baseline_quantity)} to "
+            f"{_number_or_unavailable(change.current_quantity)}. "
+            "PnL and market-value movement may include position-size effects."
+        )
+    return "\n".join(lines)
+
+
+def _format_comparison_limitations(result: PortfolioComparisonResult, *, verbose: bool) -> str:
+    limitations = list(result.limitations)
+    if result.confidence:
+        limitations.extend(result.confidence.limitations)
+    for change in result.position_changes:
+        limitations.extend(change.limitations)
+    for change in result.ranking_changes:
+        limitations.extend(change.limitations)
+    limitations = list(_dedupe_strings(limitations))
+    if not limitations:
+        base = "No compatibility limitations were reported by the comparison engine."
+    else:
+        base = _join_clean(tuple(limitations)) + "."
+    if verbose and result.confidence and result.confidence.caps_applied:
+        base += " Confidence caps: " + ", ".join(result.confidence.caps_applied) + "."
+    return base
+
+
+def _format_comparison_confidence(result: PortfolioComparisonResult) -> str:
+    if result.confidence is None:
+        return "Unavailable."
+    parts = [f"{result.confidence.score}% - {result.confidence.band}."]
+    if result.confidence.caps_applied:
+        parts.append("Caps applied: " + ", ".join(result.confidence.caps_applied) + ".")
+    return " ".join(parts)
+
+
+def _improvements(result: PortfolioComparisonResult):
+    return tuple(
+        sorted(
+            (
+                change
+                for change in result.position_changes
+                if change.broker_pnl_change is not None and change.broker_pnl_change > 0
+            ),
+            key=lambda change: change.broker_pnl_change or 0,
+            reverse=True,
+        )
+    )
+
+
+def _deteriorations(result: PortfolioComparisonResult):
+    return tuple(
+        sorted(
+            (
+                change
+                for change in result.position_changes
+                if change.broker_pnl_change is not None and change.broker_pnl_change < 0
+            ),
+            key=lambda change: change.broker_pnl_change or 0,
+        )
+    )
+
+
+def _id_or_unavailable(value: int | None) -> str:
+    return "unavailable" if value is None else str(value)
+
+
+def _text_or_unavailable(value: str | None) -> str:
+    return value or "unavailable"
 
 
 def _portfolio_format_sections(result: PortfolioAnalysisResult) -> dict[str, str]:

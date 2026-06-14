@@ -25,6 +25,8 @@ from ai_market_workstation.models import (
     AnalysisRequest,
     Candle,
     Position,
+    PortfolioComparisonBaseline,
+    PortfolioComparisonRequest,
     PortfolioAnalysisRequest,
     ProviderHealth,
     ProviderResult,
@@ -35,9 +37,11 @@ from ai_market_workstation.portfolio import analyze_portfolio_with_router
 from ai_market_workstation.portfolio_history import (
     PortfolioSnapshotCaptureError,
     build_portfolio_snapshot,
+    compare_portfolio_history,
+    default_portfolio_scope,
 )
 from ai_market_workstation.providers.ibkr import IbkrProvider
-from ai_market_workstation.response import format_analysis
+from ai_market_workstation.response import format_analysis, format_portfolio_comparison
 from ai_market_workstation.router import DataRouter
 from ai_market_workstation.storage.portfolio_history import (
     DEFAULT_PORTFOLIO_HISTORY_DB,
@@ -95,6 +99,13 @@ def build_parser() -> argparse.ArgumentParser:
     history.add_argument("--db-path", default=str(DEFAULT_PORTFOLIO_HISTORY_DB), help="Local SQLite history path")
     history.add_argument("--limit", type=int, default=10, help="Maximum snapshots to list")
     history.add_argument("--verbose", action="store_true", help="Show version and ranking metadata")
+
+    compare = portfolio_subparsers.add_parser("compare", help="Compare stored local portfolio snapshots")
+    compare.add_argument("--db-path", default=str(DEFAULT_PORTFOLIO_HISTORY_DB), help="Local SQLite history path")
+    compare.add_argument("--baseline", choices=["previous", "yesterday", "last-review"], default="previous")
+    compare.add_argument("--current", choices=["latest"], default="latest")
+    compare.add_argument("--scope", help="Local portfolio scope id")
+    compare.add_argument("--verbose", action="store_true", help="Show compatibility details")
 
     ibkr = subparsers.add_parser("ibkr", help="Read-only local IBKR checks")
     ibkr_subparsers = ibkr.add_subparsers(dest="ibkr_command", required=True)
@@ -182,6 +193,8 @@ def _handle_portfolio(args: argparse.Namespace) -> int:
         return _handle_portfolio_capture(args)
     if args.portfolio_command == "history":
         return _handle_portfolio_history(args)
+    if args.portfolio_command == "compare":
+        return _handle_portfolio_compare(args)
     return 2
 
 
@@ -295,6 +308,35 @@ def _print_portfolio_history(*, snapshots, db_path: Path, limit: int, verbose: b
 def _ranking_method_summary(rankings) -> str:
     pairs = sorted({f"{ranking.ranking_method}@{ranking.ranking_version}" for ranking in rankings})
     return ", ".join(pairs) if pairs else "unavailable"
+
+
+def _handle_portfolio_compare(args: argparse.Namespace) -> int:
+    db_path = Path(args.db_path)
+    if not db_path.exists():
+        print(f"No portfolio history found at {db_path}.")
+        return 0
+
+    scope_id = args.scope or default_portfolio_scope().portfolio_scope_id
+    request = PortfolioComparisonRequest(
+        portfolio_scope_id=scope_id,
+        baseline=_comparison_baseline_from_cli(args.baseline),
+        current_snapshot_id=None,
+    )
+    store = PortfolioHistoryStore(db_path)
+    try:
+        result = compare_portfolio_history(store, request)
+    except PortfolioHistoryStorageError as exc:
+        print(f"Portfolio history comparison failed: {exc}", file=sys.stderr)
+        return 1
+
+    print(format_portfolio_comparison(result, verbose=args.verbose))
+    return 0
+
+
+def _comparison_baseline_from_cli(value: str) -> PortfolioComparisonBaseline:
+    if value == "last-review":
+        return PortfolioComparisonBaseline.LAST_REVIEW
+    return PortfolioComparisonBaseline(value)
 
 
 def _add_ibkr_options(parser: argparse.ArgumentParser) -> None:
