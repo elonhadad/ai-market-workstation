@@ -13,7 +13,18 @@ class CodexSkillTemplateTests(unittest.TestCase):
 
         self.assertIn("portfolio_briefing(question?)", text)
         self.assertIn("even when the\n  prompt mentions one or more ticker symbols", text)
-        self.assertIn('portfolio_briefing` with `question="Has RGTI moved up in risk ranking?"', text)
+        self.assertIn("unless the user is asking for\n  stored history", text)
+
+    def test_history_prompts_use_pi2_tools(self) -> None:
+        text = TEMPLATE.read_text()
+
+        self.assertIn("portfolio_change_briefing(baseline?)", text)
+        self.assertIn('baseline="yesterday"', text)
+        self.assertIn('baseline="last-review"', text)
+        self.assertIn("capture_portfolio_snapshot(snapshot_kind?, review_note?)", text)
+        self.assertIn("portfolio_history_status(limit?, verbose?)", text)
+        self.assertIn("writes only to the\n  local SQLite history DB", text)
+        self.assertIn('portfolio_change_briefing` with `baseline="previous"', text)
 
     def test_rank_movement_requires_snapshot_evidence(self) -> None:
         text = TEMPLATE.read_text().lower()

@@ -19,7 +19,18 @@ Use the `ai_market_workstation` MCP server tools:
 - `portfolio_briefing(question?)` for portfolio-level risk, ranking, strength,
   weakness, attention-first, support-proximity, and latest-session questions.
   Use this tool for portfolio risk/ranking/change/support prompts even when the
-  prompt mentions one or more ticker symbols.
+  prompt mentions one or more ticker symbols, unless the user is asking for
+  stored history or rank movement across snapshots.
+- `portfolio_change_briefing(baseline?)` for stored portfolio history questions
+  such as what changed since yesterday, what changed since last review, rank
+  movement, improvement, or deterioration. Use `baseline="yesterday"` for
+  "What changed since yesterday?" and `baseline="last-review"` for "What
+  changed since last review?".
+- `capture_portfolio_snapshot(snapshot_kind?, review_note?)` only when the user
+  explicitly asks to capture a local portfolio snapshot. This writes only to the
+  local SQLite history DB; it is not a broker write.
+- `portfolio_history_status(limit?, verbose?)` for showing stored local
+  portfolio snapshot metadata.
 - `check_positions()` for raw portfolio position rows, holdings, market value,
   average cost, and PnL inventory questions.
 - `ask_market(question, context_symbol?)` for single-symbol/ticker/current-market
@@ -41,6 +52,11 @@ conversation, pass that ticker as `context_symbol`.
 - Do not assert rank movement, improvement, or deterioration without snapshot
   evidence from the tool output. If no prior portfolio snapshot is available,
   say rank movement is unavailable.
+- Do not use PI-1 `portfolio_briefing` for stored change-over-time questions
+  when `portfolio_change_briefing` is available.
+- Do not capture a portfolio snapshot unless the user explicitly asks for it.
+- Treat `capture_portfolio_snapshot` as a local SQLite history write only, not a
+  broker-side write.
 - Do not call IBKR, Finnhub, Yahoo, or providers directly.
 - Do not use web search or model memory as a replacement for the workstation
   unless the user explicitly asks for external research.
@@ -70,7 +86,23 @@ Action: call `portfolio_briefing` with `question="Which holding is closest to su
 
 User: `Has RGTI moved up in risk ranking?`
 
-Action: call `portfolio_briefing` with `question="Has RGTI moved up in risk ranking?"`.
+Action: call `portfolio_change_briefing` with `baseline="previous"`.
+
+User: `What changed since yesterday?`
+
+Action: call `portfolio_change_briefing` with `baseline="yesterday"`.
+
+User: `What changed since last review?`
+
+Action: call `portfolio_change_briefing` with `baseline="last-review"`.
+
+User: `Capture portfolio snapshot`
+
+Action: call `capture_portfolio_snapshot`.
+
+User: `Show portfolio history`
+
+Action: call `portfolio_history_status`.
 
 User: `MNTS is dropping premarket, check it`
 

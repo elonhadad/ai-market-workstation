@@ -22,14 +22,14 @@ The MCP server is intentionally thin:
 Codex prompt
   -> MCP tool call
   -> ai_market_workstation.mcp_server
-  -> .venv/bin/python -m ai_market_workstation.cli ask ...
-  -> ai_market_workstation.interaction
-  -> existing engine/router/provider/safety flow
+  -> .venv/bin/python -m ai_market_workstation.cli ask ... OR portfolio ...
+  -> existing CLI interaction/history flows
+  -> existing engine/router/provider/safety/storage flow
 ```
 
 The MCP server does not call IBKR, Finnhub, Yahoo, providers, the router, the
 confidence model, TA modules, or safety logic directly. It only delegates to the
-existing `ask` CLI path and returns that output.
+existing CLI paths and returns that output.
 
 ## Tools
 
@@ -70,6 +70,75 @@ Rank my holdings by risk
 What changed since yesterday?
 ```
 
+Historical change questions that require stored snapshots should use
+`portfolio_change_briefing`, not PI-1 `portfolio_briefing`.
+
+### `capture_portfolio_snapshot(snapshot_kind?, review_note?)`
+
+Use when the user explicitly asks to capture a local portfolio history snapshot.
+This tool delegates to:
+
+```text
+python -m ai_market_workstation.cli portfolio capture --providers configured
+```
+
+It may write to the local SQLite history DB only. It is not a broker write. It
+returns the snapshot id, timestamps, ET market date, position count, ranking
+count, and DB path.
+
+Supported `snapshot_kind` values:
+
+```text
+capture
+review
+manual_validation
+```
+
+Examples:
+
+```text
+Capture portfolio snapshot
+Capture a review snapshot with note: manual validation
+```
+
+### `portfolio_history_status(limit?, verbose?)`
+
+Use for local snapshot inventory and history metadata. This tool delegates to:
+
+```text
+python -m ai_market_workstation.cli portfolio history
+```
+
+It is read-only local SQLite access. It does not capture a new snapshot and does
+not compare snapshots.
+
+Examples:
+
+```text
+Show portfolio history
+List my last portfolio snapshots
+```
+
+### `portfolio_change_briefing(baseline?)`
+
+Use for stored portfolio change-over-time questions. This tool delegates to:
+
+```text
+python -m ai_market_workstation.cli portfolio compare --baseline previous|yesterday|last-review
+```
+
+Default baseline is `previous`. It is read-only local SQLite access. It must
+fail closed when no baseline snapshot exists, and it must not infer history from
+current data.
+
+Examples:
+
+```text
+What changed since yesterday? baseline=yesterday
+What changed since last review? baseline=last-review
+Has RGTI moved up in risk ranking?
+```
+
 ### `check_positions()`
 
 Use for raw broker position inventory: holdings, positions, market value,
@@ -93,8 +162,10 @@ directly.
 ## Safety Boundaries
 
 - Read-only tools only.
-- No trading/order tools.
+- No brokerage execution tools.
 - No direct provider calls from MCP.
+- Capture writes only to the local SQLite history DB after an explicit user
+  request.
 - No new market analysis logic.
 - No independent confidence scoring.
 - No TA changes.
@@ -116,7 +187,15 @@ args = ["-m", "ai_market_workstation.mcp_server"]
 cwd = "<absolute-path-to-repo>"
 startup_timeout_sec = 10
 tool_timeout_sec = 120
-enabled_tools = ["ask_market", "portfolio_briefing", "check_positions", "market_health"]
+enabled_tools = [
+  "ask_market",
+  "portfolio_briefing",
+  "capture_portfolio_snapshot",
+  "portfolio_history_status",
+  "portfolio_change_briefing",
+  "check_positions",
+  "market_health"
+]
 default_tools_approval_mode = "prompt"
 ```
 
@@ -137,6 +216,9 @@ Confirm that `ai_market_workstation` is listed and exposes:
 ```text
 ask_market
 portfolio_briefing
+capture_portfolio_snapshot
+portfolio_history_status
+portfolio_change_briefing
 check_positions
 market_health
 ```
@@ -193,6 +275,9 @@ Expected routing:
 
 - Stock/ticker/current-market prompt: `ask_market`
 - Portfolio-level risk/ranking/support/strength prompt: `portfolio_briefing`
+- Stored portfolio change prompt: `portfolio_change_briefing`
+- Explicit local snapshot capture prompt: `capture_portfolio_snapshot`
+- Local snapshot inventory prompt: `portfolio_history_status`
 - Raw positions, market value, average cost, and PnL inventory prompt: `check_positions`
 - Tool connectivity prompt: `market_health`
 
@@ -259,8 +344,8 @@ printf '%s\n' \
   | <absolute-path-to-repo>/.venv/bin/python -m ai_market_workstation.mcp_server
 ```
 
-The output should contain the server initialization response and the four tool
-definitions, including `portfolio_briefing`.
+The output should contain the server initialization response and the seven tool
+definitions, including `portfolio_change_briefing`.
 
 ## Rollback
 

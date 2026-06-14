@@ -23,9 +23,23 @@ PYTHON = Path(os.environ.get("AI_MARKET_WORKSTATION_PYTHON", REPO_ROOT / ".venv"
 DEFAULT_CONFIG = REPO_ROOT / "config" / "providers.yaml"
 DEFAULT_PROVIDERS = "configured"
 DEFAULT_PORTFOLIO_QUESTION = "What is my biggest risk right now?"
-TOOL_NAMES = frozenset({"ask_market", "portfolio_briefing", "check_positions", "market_health"})
+TOOL_NAMES = frozenset(
+    {
+        "ask_market",
+        "portfolio_briefing",
+        "capture_portfolio_snapshot",
+        "portfolio_history_status",
+        "portfolio_change_briefing",
+        "check_positions",
+        "market_health",
+    }
+)
 TOOL_TIMEOUT_SECONDS = int(os.environ.get("AI_MARKET_MCP_TIMEOUT", "120"))
 MAX_QUESTION_LENGTH = 1200
+MAX_REVIEW_NOTE_LENGTH = 500
+MAX_HISTORY_LIMIT = 100
+SNAPSHOT_KINDS = frozenset({"capture", "review", "manual_validation"})
+COMPARISON_BASELINES = frozenset({"previous", "yesterday", "last-review"})
 CONTEXT_SYMBOL_RE = re.compile(r"^[A-Za-z][A-Za-z0-9.\-]{0,14}$")
 
 
@@ -171,6 +185,75 @@ def tool_definitions() -> list[JSON]:
             },
         },
         {
+            "name": "capture_portfolio_snapshot",
+            "title": "Capture Portfolio Snapshot",
+            "description": (
+                "Capture a PI-2 portfolio history snapshot through the existing portfolio capture CLI. "
+                "Uses configured providers and writes only to the local SQLite history DB. "
+                "Returns snapshot id, timestamps, market date ET, position count, ranking count, and DB path."
+            ),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "snapshot_kind": {
+                        "type": "string",
+                        "enum": sorted(SNAPSHOT_KINDS),
+                        "description": "Optional snapshot kind. Defaults to capture.",
+                    },
+                    "review_note": {
+                        "type": "string",
+                        "description": "Optional local review note for review snapshots.",
+                        "maxLength": MAX_REVIEW_NOTE_LENGTH,
+                    },
+                },
+                "additionalProperties": False,
+            },
+        },
+        {
+            "name": "portfolio_history_status",
+            "title": "Portfolio History Status",
+            "description": (
+                "Show local PI-2 portfolio history metadata through the existing portfolio history CLI. "
+                "Read-only local SQLite DB access; does not capture a new snapshot."
+            ),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "limit": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": MAX_HISTORY_LIMIT,
+                        "description": "Optional maximum number of snapshot metadata rows to show.",
+                    },
+                    "verbose": {
+                        "type": "boolean",
+                        "description": "Include version and review-note metadata when true.",
+                    },
+                },
+                "additionalProperties": False,
+            },
+        },
+        {
+            "name": "portfolio_change_briefing",
+            "title": "Portfolio Change Briefing",
+            "description": (
+                "Compare stored PI-2 portfolio snapshots through the existing portfolio compare CLI. "
+                "Use for yesterday, previous snapshot, and last-review portfolio change questions. "
+                "Read-only local SQLite DB access and fail-closed when no baseline exists."
+            ),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "baseline": {
+                        "type": "string",
+                        "enum": sorted(COMPARISON_BASELINES),
+                        "description": "Optional comparison baseline. Defaults to previous.",
+                    },
+                },
+                "additionalProperties": False,
+            },
+        },
+        {
             "name": "check_positions",
             "title": "Check Portfolio Positions",
             "description": (
@@ -207,6 +290,20 @@ def call_tool(name: str, arguments: Mapping[str, Any] | None, *, runner: Runner 
         return ask_market(question, context_symbol=context_symbol, runner=runner)
     if name == "portfolio_briefing":
         return portfolio_briefing(args.get("question"), runner=runner)
+    if name == "capture_portfolio_snapshot":
+        return capture_portfolio_snapshot(
+            snapshot_kind=args.get("snapshot_kind"),
+            review_note=args.get("review_note"),
+            runner=runner,
+        )
+    if name == "portfolio_history_status":
+        return portfolio_history_status(
+            limit=args.get("limit"),
+            verbose=args.get("verbose"),
+            runner=runner,
+        )
+    if name == "portfolio_change_briefing":
+        return portfolio_change_briefing(args.get("baseline"), runner=runner)
     if name == "check_positions":
         return check_positions(runner=runner)
     if name == "market_health":
@@ -242,6 +339,51 @@ def portfolio_briefing(question: Any = None, *, runner: Runner = subprocess.run)
 
     command = build_ask_command(clean_question, force_portfolio=True)
     return _run_existing_ask(command, runner=runner)
+
+
+def capture_portfolio_snapshot(
+    snapshot_kind: Any = None,
+    review_note: Any = None,
+    *,
+    runner: Runner = subprocess.run,
+) -> ToolResponse:
+    clean_kind = _validate_snapshot_kind(snapshot_kind)
+    if isinstance(clean_kind, ToolResponse):
+        return clean_kind
+
+    clean_note = _validate_review_note(review_note)
+    if isinstance(clean_note, ToolResponse):
+        return clean_note
+
+    command = build_portfolio_capture_command(clean_kind, review_note=clean_note)
+    return _run_existing_portfolio_cli(command, runner=runner)
+
+
+def portfolio_history_status(
+    limit: Any = None,
+    verbose: Any = None,
+    *,
+    runner: Runner = subprocess.run,
+) -> ToolResponse:
+    clean_limit = _validate_history_limit(limit)
+    if isinstance(clean_limit, ToolResponse):
+        return clean_limit
+
+    clean_verbose = _validate_bool(verbose, field_name="verbose")
+    if isinstance(clean_verbose, ToolResponse):
+        return clean_verbose
+
+    command = build_portfolio_history_command(limit=clean_limit, verbose=clean_verbose)
+    return _run_existing_portfolio_cli(command, runner=runner)
+
+
+def portfolio_change_briefing(baseline: Any = None, *, runner: Runner = subprocess.run) -> ToolResponse:
+    clean_baseline = _validate_comparison_baseline(baseline)
+    if isinstance(clean_baseline, ToolResponse):
+        return clean_baseline
+
+    command = build_portfolio_compare_command(clean_baseline)
+    return _run_existing_portfolio_cli(command, runner=runner)
 
 
 def market_health(*, runner: Runner = subprocess.run) -> ToolResponse:
@@ -286,7 +428,67 @@ def build_ask_command(
     return command
 
 
+def build_portfolio_capture_command(snapshot_kind: str, *, review_note: str | None = None) -> list[str]:
+    config_path = os.environ.get("MARKET_CONFIG", str(DEFAULT_CONFIG))
+    command = [
+        str(PYTHON),
+        "-m",
+        "ai_market_workstation.cli",
+        "portfolio",
+        "capture",
+        "--providers",
+        "configured",
+        "--config",
+        config_path,
+        "--snapshot-kind",
+        snapshot_kind,
+    ]
+    if review_note:
+        command.extend(["--review-note", review_note])
+    return command
+
+
+def build_portfolio_history_command(*, limit: int | None = None, verbose: bool = False) -> list[str]:
+    command = [
+        str(PYTHON),
+        "-m",
+        "ai_market_workstation.cli",
+        "portfolio",
+        "history",
+    ]
+    if limit is not None:
+        command.extend(["--limit", str(limit)])
+    if verbose:
+        command.append("--verbose")
+    return command
+
+
+def build_portfolio_compare_command(baseline: str) -> list[str]:
+    return [
+        str(PYTHON),
+        "-m",
+        "ai_market_workstation.cli",
+        "portfolio",
+        "compare",
+        "--baseline",
+        baseline,
+    ]
+
+
 def _run_existing_ask(command: Sequence[str], *, runner: Runner = subprocess.run) -> ToolResponse:
+    return _run_existing_cli(command, flow_name="Market workstation ask flow", runner=runner)
+
+
+def _run_existing_portfolio_cli(command: Sequence[str], *, runner: Runner = subprocess.run) -> ToolResponse:
+    return _run_existing_cli(command, flow_name="Market workstation portfolio CLI", runner=runner)
+
+
+def _run_existing_cli(
+    command: Sequence[str],
+    *,
+    flow_name: str,
+    runner: Runner = subprocess.run,
+) -> ToolResponse:
     if not REPO_ROOT.is_dir():
         return ToolResponse(f"Repository not found at {REPO_ROOT}.", is_error=True)
     if not PYTHON.is_file():
@@ -303,18 +505,18 @@ def _run_existing_ask(command: Sequence[str], *, runner: Runner = subprocess.run
         )
     except subprocess.TimeoutExpired:
         return ToolResponse(
-            f"Market workstation ask flow timed out after {TOOL_TIMEOUT_SECONDS} seconds.",
+            f"{flow_name} timed out after {TOOL_TIMEOUT_SECONDS} seconds.",
             is_error=True,
         )
     except OSError as exc:
-        return ToolResponse(f"Market workstation ask flow could not start: {exc}", is_error=True)
+        return ToolResponse(f"{flow_name} could not start: {exc}", is_error=True)
 
     output = _combine_process_output(completed.stdout, completed.stderr)
     if completed.returncode != 0:
         if not output:
-            output = f"Market workstation ask flow exited with code {completed.returncode}."
+            output = f"{flow_name} exited with code {completed.returncode}."
         return ToolResponse(output, is_error=True)
-    return ToolResponse(output or "Market workstation ask flow completed with no output.")
+    return ToolResponse(output or f"{flow_name} completed with no output.")
 
 
 def _validate_question(question: Any, *, tool_name: str = "ask_market") -> str | ToolResponse:
@@ -340,6 +542,66 @@ def _validate_context_symbol(context_symbol: Any) -> str | None | ToolResponse:
     if not CONTEXT_SYMBOL_RE.match(symbol):
         return ToolResponse("context_symbol must look like a ticker symbol.", is_error=True)
     return symbol
+
+
+def _validate_snapshot_kind(snapshot_kind: Any) -> str | ToolResponse:
+    if snapshot_kind in (None, ""):
+        return "capture"
+    if not isinstance(snapshot_kind, str):
+        return ToolResponse("snapshot_kind must be a string when provided.", is_error=True)
+    clean_kind = snapshot_kind.strip()
+    if clean_kind not in SNAPSHOT_KINDS:
+        return ToolResponse(
+            "snapshot_kind must be one of: capture, manual_validation, review.",
+            is_error=True,
+        )
+    return clean_kind
+
+
+def _validate_review_note(review_note: Any) -> str | None | ToolResponse:
+    if review_note in (None, ""):
+        return None
+    if not isinstance(review_note, str):
+        return ToolResponse("review_note must be a string when provided.", is_error=True)
+    clean_note = review_note.strip()
+    if len(clean_note) > MAX_REVIEW_NOTE_LENGTH:
+        return ToolResponse(
+            f"review_note is too long; maximum length is {MAX_REVIEW_NOTE_LENGTH} characters.",
+            is_error=True,
+        )
+    return clean_note or None
+
+
+def _validate_history_limit(limit: Any) -> int | None | ToolResponse:
+    if limit in (None, ""):
+        return None
+    if isinstance(limit, bool) or not isinstance(limit, int):
+        return ToolResponse("limit must be an integer when provided.", is_error=True)
+    if limit < 1 or limit > MAX_HISTORY_LIMIT:
+        return ToolResponse(f"limit must be between 1 and {MAX_HISTORY_LIMIT}.", is_error=True)
+    return limit
+
+
+def _validate_bool(value: Any, *, field_name: str) -> bool | ToolResponse:
+    if value in (None, ""):
+        return False
+    if not isinstance(value, bool):
+        return ToolResponse(f"{field_name} must be a boolean when provided.", is_error=True)
+    return value
+
+
+def _validate_comparison_baseline(baseline: Any) -> str | ToolResponse:
+    if baseline in (None, ""):
+        return "previous"
+    if not isinstance(baseline, str):
+        return ToolResponse("baseline must be a string when provided.", is_error=True)
+    clean_baseline = baseline.strip()
+    if clean_baseline not in COMPARISON_BASELINES:
+        return ToolResponse(
+            "baseline must be one of: last-review, previous, yesterday.",
+            is_error=True,
+        )
+    return clean_baseline
 
 
 def _combine_process_output(stdout: str | None, stderr: str | None) -> str:
