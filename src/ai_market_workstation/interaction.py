@@ -14,14 +14,25 @@ from ai_market_workstation.analysis import (
     build_mock_router,
 )
 from ai_market_workstation.market_session import format_israel_time
-from ai_market_workstation.models import AnalysisMode, AnalysisRequest, AnalysisResult, Position, ProviderResult
-from ai_market_workstation.response import format_analysis, freshness_label
+from ai_market_workstation.models import (
+    AnalysisMode,
+    AnalysisRequest,
+    AnalysisResult,
+    PortfolioAnalysisRequest,
+    PortfolioAnalysisResult,
+    PortfolioQuestionKind,
+    Position,
+    ProviderResult,
+)
+from ai_market_workstation.portfolio import analyze_portfolio_with_router
+from ai_market_workstation.response import format_analysis, format_portfolio_analysis, freshness_label
 from ai_market_workstation.safety import assert_safe_response
 
 
 class InteractionIntent(str, Enum):
     ANALYSIS = "analysis"
     POSITIONS = "positions"
+    PORTFOLIO_ANALYSIS = "portfolio_analysis"
     UNKNOWN = "unknown"
 
 
@@ -40,6 +51,7 @@ class InteractionResult:
     plan: InteractionPlan
     output: str
     analysis_results: tuple[AnalysisResult, ...] = ()
+    portfolio_result: PortfolioAnalysisResult | None = None
 
 
 _TOKEN_RE = re.compile(r"\b[A-Za-z][A-Za-z0-9.]{0,5}\b")
@@ -102,6 +114,15 @@ _FAST_HINTS = ("quick", "fast", "brief", "summary", "summarize")
 _POSITION_HINTS = ("position", "positions", "portfolio", "holdings")
 _CONTEXT_HINTS = ("this", "it", "move", "breakdown", "bounce", "setup")
 _AMBIGUOUS_COMMON_WORD_TICKERS = {"NOW"}
+_RAW_POSITIONS_HINTS = (
+    "check my positions",
+    "show my positions",
+    "list my positions",
+    "what are my positions",
+    "check positions",
+    "show positions",
+    "list positions",
+)
 _DEFAULT_SYMBOLS = {
     "AMD",
     "CORZ",
@@ -142,16 +163,6 @@ def route_query(
 
     mode = _infer_mode(lowered)
 
-    if _looks_like_positions_request(lowered) and not symbols:
-        return InteractionPlan(
-            query=clean_query,
-            intent=InteractionIntent.POSITIONS,
-            symbols=(),
-            mode=mode,
-            engine_paths=("interaction.route_query -> DataRouter.get_positions",),
-            reason="Portfolio/positions request with no explicit symbol.",
-        )
-
     if symbols:
         return InteractionPlan(
             query=clean_query,
@@ -160,6 +171,26 @@ def route_query(
             mode=mode,
             engine_paths=tuple(_analysis_engine_path(symbol, mode) for symbol in symbols),
             reason="Symbol analysis request routed to the existing analysis engine.",
+        )
+
+    if _looks_like_portfolio_analysis_request(lowered):
+        return InteractionPlan(
+            query=clean_query,
+            intent=InteractionIntent.PORTFOLIO_ANALYSIS,
+            symbols=(),
+            mode=AnalysisMode.DEEP,
+            engine_paths=(_portfolio_engine_path(AnalysisMode.DEEP),),
+            reason="Portfolio-level risk/ranking request routed to the PI-1 portfolio analyzer.",
+        )
+
+    if _looks_like_raw_positions_request(lowered):
+        return InteractionPlan(
+            query=clean_query,
+            intent=InteractionIntent.POSITIONS,
+            symbols=(),
+            mode=mode,
+            engine_paths=("interaction.route_query -> DataRouter.get_positions",),
+            reason="Portfolio/positions request with no explicit symbol.",
         )
 
     return InteractionPlan(
@@ -200,6 +231,17 @@ def run_interaction(
         assert_safe_response({"Positions": output})
         return InteractionResult(plan=plan, output=output)
 
+    if plan.intent is InteractionIntent.PORTFOLIO_ANALYSIS:
+        result = _run_portfolio_analysis(
+            plan,
+            providers=providers,
+            config_path=config_path,
+            degraded=degraded,
+        )
+        output = format_portfolio_analysis(result)
+        assert_safe_response({"Portfolio analysis": output})
+        return InteractionResult(plan=plan, output=output, portfolio_result=result)
+
     results: list[AnalysisResult] = []
     outputs: list[str] = []
     for symbol in plan.symbols:
@@ -224,6 +266,23 @@ def run_interaction(
 def _run_positions(*, providers: str, config_path: str, degraded: bool) -> str:
     router = build_mock_router(degraded=degraded) if providers == "mock" else build_configured_router(config_path, degraded=degraded)
     return _format_positions(router.get_positions())
+
+
+def _run_portfolio_analysis(
+    plan: InteractionPlan,
+    *,
+    providers: str,
+    config_path: str,
+    degraded: bool,
+) -> PortfolioAnalysisResult:
+    router = build_mock_router(degraded=degraded) if providers == "mock" else build_configured_router(config_path, degraded=degraded)
+    request = PortfolioAnalysisRequest(
+        question=plan.query,
+        kind=_portfolio_question_kind(plan.query.lower()),
+        mode=plan.mode,
+        degraded=degraded,
+    )
+    return analyze_portfolio_with_router(request, router)
 
 
 def _format_positions(result: ProviderResult[list[Position]]) -> str:
@@ -309,8 +368,58 @@ def _infer_mode(lowered_query: str) -> AnalysisMode:
     return AnalysisMode.FAST
 
 
-def _looks_like_positions_request(lowered_query: str) -> bool:
-    return any(hint in lowered_query for hint in _POSITION_HINTS)
+def _looks_like_raw_positions_request(lowered_query: str) -> bool:
+    if not any(hint in lowered_query for hint in _POSITION_HINTS):
+        return False
+    if _looks_like_portfolio_analysis_request(lowered_query):
+        return False
+    return any(hint in lowered_query for hint in _RAW_POSITIONS_HINTS)
+
+
+def _looks_like_portfolio_analysis_request(lowered_query: str) -> bool:
+    if "can i buy" in lowered_query:
+        return False
+    if "what changed since yesterday" in lowered_query:
+        return True
+    if "biggest risk" in lowered_query:
+        return True
+    if "worry" in lowered_query or "worried" in lowered_query:
+        return any(hint in lowered_query for hint in _POSITION_HINTS)
+    if "attention first" in lowered_query or "deserves attention" in lowered_query:
+        return True
+    if "strongest position" in lowered_query or "strongest holding" in lowered_query:
+        return True
+    if "closest to support" in lowered_query:
+        return "holding" in lowered_query or any(hint in lowered_query for hint in _POSITION_HINTS)
+    if "hurting" in lowered_query:
+        return any(hint in lowered_query for hint in _POSITION_HINTS)
+    if "carrying" in lowered_query:
+        return any(hint in lowered_query for hint in _POSITION_HINTS)
+    if "rank" in lowered_query and any(hint in lowered_query for hint in _POSITION_HINTS):
+        return "risk" in lowered_query or "strength" in lowered_query
+    return False
+
+
+def _portfolio_question_kind(lowered_query: str) -> PortfolioQuestionKind:
+    if "what changed" in lowered_query or "since yesterday" in lowered_query:
+        return PortfolioQuestionKind.CHANGES
+    if "attention" in lowered_query:
+        return PortfolioQuestionKind.ATTENTION
+    if "strongest" in lowered_query:
+        return PortfolioQuestionKind.STRONGEST
+    if "closest to support" in lowered_query:
+        return PortfolioQuestionKind.CLOSEST_TO_SUPPORT
+    if "hurting" in lowered_query:
+        return PortfolioQuestionKind.HURTING
+    if "carrying" in lowered_query:
+        return PortfolioQuestionKind.CARRYING
+    if "rank" in lowered_query and "risk" in lowered_query:
+        return PortfolioQuestionKind.RANK_RISK
+    if "rank" in lowered_query and "strength" in lowered_query:
+        return PortfolioQuestionKind.RANK_STRENGTH
+    if "biggest risk" in lowered_query or "worry" in lowered_query or "worried" in lowered_query:
+        return PortfolioQuestionKind.BIGGEST_RISK
+    return PortfolioQuestionKind.BRIEFING
 
 
 def _analysis_engine_path(symbol: str, mode: AnalysisMode) -> str:
@@ -318,4 +427,13 @@ def _analysis_engine_path(symbol: str, mode: AnalysisMode) -> str:
         f"{symbol}: interaction.route_query -> AnalysisRequest(mode={mode.value}) -> "
         "analyze_with_mocks/analyze_with_configured_providers -> analyze_with_router -> "
         "DataRouter -> analysis engines -> response.format_analysis -> safety.assert_safe_response"
+    )
+
+
+def _portfolio_engine_path(mode: AnalysisMode) -> str:
+    return (
+        f"interaction.route_query -> PortfolioAnalysisRequest(mode={mode.value}) -> "
+        "build_mock_router/build_configured_router -> analyze_portfolio_with_router -> "
+        "DataRouter.get_positions -> analyze_with_router per held symbol -> "
+        "portfolio rankings -> response.format_portfolio_analysis -> safety.assert_safe_response"
     )

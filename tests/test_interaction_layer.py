@@ -54,9 +54,60 @@ class InteractionRoutingTests(unittest.TestCase):
         self.assertEqual(plan.intent, InteractionIntent.POSITIONS)
         self.assertEqual(plan.symbols, ())
 
+    def test_biggest_risk_prompt_routes_to_portfolio_analysis(self) -> None:
+        plan = route_query("What is my biggest risk right now?")
+
+        self.assertEqual(plan.intent, InteractionIntent.PORTFOLIO_ANALYSIS)
+        self.assertEqual(plan.symbols, ())
+        self.assertEqual(plan.mode, AnalysisMode.DEEP)
+        self.assertIn("PI-1 portfolio analyzer", plan.reason)
+
+    def test_should_i_worry_about_positions_routes_to_portfolio_analysis(self) -> None:
+        plan = route_query("Should I worry about my positions?")
+
+        self.assertEqual(plan.intent, InteractionIntent.PORTFOLIO_ANALYSIS)
+        self.assertEqual(plan.symbols, ())
+
+    def test_strongest_position_routes_to_portfolio_analysis(self) -> None:
+        plan = route_query("What is the strongest position in my portfolio?")
+
+        self.assertEqual(plan.intent, InteractionIntent.PORTFOLIO_ANALYSIS)
+        self.assertEqual(plan.symbols, ())
+
+    def test_closest_to_support_routes_to_portfolio_analysis(self) -> None:
+        plan = route_query("Which holding is closest to support?")
+
+        self.assertEqual(plan.intent, InteractionIntent.PORTFOLIO_ANALYSIS)
+        self.assertEqual(plan.symbols, ())
+
+    def test_rank_holdings_by_risk_routes_to_portfolio_analysis(self) -> None:
+        plan = route_query("Rank my holdings by risk.")
+
+        self.assertEqual(plan.intent, InteractionIntent.PORTFOLIO_ANALYSIS)
+        self.assertEqual(plan.symbols, ())
+
+    def test_other_portfolio_rank_prompts_route_to_portfolio_analysis(self) -> None:
+        cases = (
+            "Which position deserves attention first?",
+            "What is hurting my portfolio?",
+            "What is carrying my portfolio?",
+            "Rank my holdings by strength.",
+        )
+
+        for query in cases:
+            with self.subTest(query=query):
+                plan = route_query(query)
+                self.assertEqual(plan.intent, InteractionIntent.PORTFOLIO_ANALYSIS)
+                self.assertEqual(plan.symbols, ())
+
+    def test_portfolio_change_prompt_routes_to_portfolio_analysis(self) -> None:
+        plan = route_query("What changed since yesterday?")
+
+        self.assertEqual(plan.intent, InteractionIntent.PORTFOLIO_ANALYSIS)
+        self.assertEqual(plan.symbols, ())
+
     def test_common_word_now_does_not_route_to_now_ticker(self) -> None:
         cases = (
-            "What is my biggest risk right now?",
             "Can I buy now?",
             "Check now",
         )
@@ -107,10 +158,28 @@ class InteractionExecutionTests(unittest.TestCase):
     def test_positions_request_uses_router_portfolio_provider(self) -> None:
         result = run_interaction("Check my positions", providers="mock")
 
+        self.assertEqual(result.plan.intent, InteractionIntent.POSITIONS)
         self.assertIn("Positions", result.output)
         self.assertIn("Provider: mock_portfolio", result.output)
         self.assertIn("INTC: quantity=120", result.output)
         self.assertIn("DataRouter.get_positions", result.plan.engine_paths[0])
+        self.assertIsNone(result.portfolio_result)
+
+    def test_portfolio_request_uses_pi1_engine_and_formatter(self) -> None:
+        result = run_interaction("What is my biggest risk right now?", providers="mock")
+
+        self.assertEqual(result.plan.intent, InteractionIntent.PORTFOLIO_ANALYSIS)
+        self.assertIsNotNone(result.portfolio_result)
+        self.assertEqual(result.analysis_results, ())
+        self.assertIn("Portfolio summary", result.output)
+        self.assertIn("Biggest risk", result.output)
+        self.assertIn("Per-position table", result.output)
+        self.assertIn("analyze_portfolio_with_router", result.plan.engine_paths[0])
+
+    def test_portfolio_request_output_has_no_forbidden_language(self) -> None:
+        result = run_interaction("Which position deserves attention first?", providers="mock")
+
+        validate_advisory_text(result.output)
 
     def test_configured_degraded_positions_do_not_use_mock_portfolio(self) -> None:
         result = run_interaction("Check my positions", providers="configured", degraded=True)
@@ -197,6 +266,14 @@ class InteractionExecutionTests(unittest.TestCase):
         result = run_interaction("Analyze DRAM", providers="mock")
 
         validate_advisory_text(result.output)
+
+    def test_can_i_buy_now_remains_unsupported(self) -> None:
+        result = run_interaction("Can I buy now?", providers="mock")
+
+        self.assertEqual(result.plan.intent, InteractionIntent.UNKNOWN)
+        self.assertEqual(result.analysis_results, ())
+        self.assertIsNone(result.portfolio_result)
+        self.assertIn("could not identify a ticker", result.output)
 
     def test_unknown_prompt_does_not_invent_analysis(self) -> None:
         result = run_interaction("Can you look at this?", providers="mock")
