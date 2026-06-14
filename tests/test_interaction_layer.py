@@ -7,8 +7,21 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from ai_market_workstation.interaction import InteractionIntent, _format_positions, route_query, run_interaction  # noqa: E402
-from ai_market_workstation.models import AnalysisMode, CostTier, Freshness, Position, ProviderCapability, ProviderResult  # noqa: E402
+from ai_market_workstation.interaction import (  # noqa: E402
+    InteractionIntent,
+    _format_positions,
+    force_portfolio_query,
+    route_query,
+    run_interaction,
+)
+from ai_market_workstation.models import (  # noqa: E402
+    AnalysisMode,
+    CostTier,
+    Freshness,
+    Position,
+    ProviderCapability,
+    ProviderResult,
+)
 from ai_market_workstation.safety import SafetyViolation, validate_advisory_text  # noqa: E402
 
 
@@ -106,6 +119,19 @@ class InteractionRoutingTests(unittest.TestCase):
         self.assertEqual(plan.intent, InteractionIntent.PORTFOLIO_ANALYSIS)
         self.assertEqual(plan.symbols, ())
 
+    def test_ticker_bearing_portfolio_question_routes_to_symbol_analysis_normally(self) -> None:
+        plan = route_query("Has RGTI moved up in risk ranking?")
+
+        self.assertEqual(plan.intent, InteractionIntent.ANALYSIS)
+        self.assertEqual(plan.symbols, ("RGTI",))
+
+    def test_forced_portfolio_route_bypasses_symbol_detection(self) -> None:
+        plan = force_portfolio_query("Has RGTI moved up in risk ranking?")
+
+        self.assertEqual(plan.intent, InteractionIntent.PORTFOLIO_ANALYSIS)
+        self.assertEqual(plan.symbols, ())
+        self.assertIn("Forced portfolio briefing", plan.reason)
+
     def test_common_word_now_does_not_route_to_now_ticker(self) -> None:
         cases = (
             "Can I buy now?",
@@ -180,6 +206,25 @@ class InteractionExecutionTests(unittest.TestCase):
         result = run_interaction("Which position deserves attention first?", providers="mock")
 
         validate_advisory_text(result.output)
+
+    def test_forced_portfolio_question_with_ticker_uses_pi1_output(self) -> None:
+        result = run_interaction("Has RGTI moved up in risk ranking?", providers="mock", force_portfolio=True)
+
+        self.assertEqual(result.plan.intent, InteractionIntent.PORTFOLIO_ANALYSIS)
+        self.assertEqual(result.plan.symbols, ())
+        self.assertIsNotNone(result.portfolio_result)
+        self.assertEqual(result.analysis_results, ())
+        self.assertIn("Portfolio summary", result.output)
+        self.assertNotIn("Fast read\nRGTI", result.output)
+        validate_advisory_text(result.output)
+
+    def test_unforced_same_question_remains_symbol_analysis(self) -> None:
+        result = run_interaction("Has RGTI moved up in risk ranking?", providers="mock")
+
+        self.assertEqual(result.plan.intent, InteractionIntent.ANALYSIS)
+        self.assertEqual(result.plan.symbols, ("RGTI",))
+        self.assertIsNone(result.portfolio_result)
+        self.assertIn("Fast read", result.output)
 
     def test_configured_degraded_positions_do_not_use_mock_portfolio(self) -> None:
         result = run_interaction("Check my positions", providers="configured", degraded=True)

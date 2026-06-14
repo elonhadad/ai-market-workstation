@@ -59,6 +59,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="Optional symbol context for follow-up prompts such as 'is this breakdown dangerous?'",
     )
     ask.add_argument("--show-engine-path", action="store_true", help="Print the internal engine path used")
+    ask.add_argument("--force-portfolio", action="store_true", help=argparse.SUPPRESS)
 
     ibkr = subparsers.add_parser("ibkr", help="Read-only local IBKR checks")
     ibkr_subparsers = ibkr.add_subparsers(dest="ibkr_command", required=True)
@@ -124,6 +125,7 @@ def main(argv: list[str] | None = None) -> int:
             config_path=args.config,
             degraded=args.degraded,
             context_symbols=tuple(args.context_symbol),
+            force_portfolio=args.force_portfolio,
         )
         print(result.output)
         if args.show_engine_path:

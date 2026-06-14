@@ -18,6 +18,8 @@ Use the `ai_market_workstation` MCP server tools:
 
 - `portfolio_briefing(question?)` for portfolio-level risk, ranking, strength,
   weakness, attention-first, support-proximity, and latest-session questions.
+  Use this tool for portfolio risk/ranking/change/support prompts even when the
+  prompt mentions one or more ticker symbols.
 - `check_positions()` for raw portfolio position rows, holdings, market value,
   average cost, and PnL inventory questions.
 - `ask_market(question, context_symbol?)` for single-symbol/ticker/current-market
@@ -34,6 +36,8 @@ conversation, pass that ticker as `context_symbol`.
 - Preserve Israel time, freshness, delayed/stale/fallback labels, confidence,
   confidence caps, missing-data limitations, and advisory-only language.
 - Do not strengthen or simplify the conclusion into a more decisive claim.
+- Do not convert rankings into ordered trade/action plans. Treat "attention
+  first" as risk-review priority, not action priority.
 - Do not call IBKR, Finnhub, Yahoo, or providers directly.
 - Do not use web search or model memory as a replacement for the workstation
   unless the user explicitly asks for external research.
@@ -60,6 +64,10 @@ Action: call `check_positions`.
 User: `Which holding is closest to support?`
 
 Action: call `portfolio_briefing` with `question="Which holding is closest to support?"`.
+
+User: `Has RGTI moved up in risk ranking?`
+
+Action: call `portfolio_briefing` with `question="Has RGTI moved up in risk ranking?"`.
 
 User: `MNTS is dropping premarket, check it`
 

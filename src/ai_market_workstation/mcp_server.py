@@ -240,7 +240,7 @@ def portfolio_briefing(question: Any = None, *, runner: Runner = subprocess.run)
         if isinstance(clean_question, ToolResponse):
             return clean_question
 
-    command = build_ask_command(clean_question)
+    command = build_ask_command(clean_question, force_portfolio=True)
     return _run_existing_ask(command, runner=runner)
 
 
@@ -259,6 +259,7 @@ def build_ask_command(
     *,
     context_symbol: str | None = None,
     show_engine_path: bool = False,
+    force_portfolio: bool = False,
 ) -> list[str]:
     providers = os.environ.get("MARKET_PROVIDERS", DEFAULT_PROVIDERS)
     if providers not in {"configured", "mock"}:
@@ -276,6 +277,8 @@ def build_ask_command(
         "--config",
         config_path,
     ]
+    if force_portfolio:
+        command.append("--force-portfolio")
     if context_symbol:
         command.extend(["--context-symbol", context_symbol])
     if show_engine_path:

@@ -203,6 +203,20 @@ def route_query(
     )
 
 
+def force_portfolio_query(query: str) -> InteractionPlan:
+    """Build a portfolio-analysis plan without symbol-first extraction."""
+
+    clean_query = " ".join(query.split())
+    return InteractionPlan(
+        query=clean_query,
+        intent=InteractionIntent.PORTFOLIO_ANALYSIS,
+        symbols=(),
+        mode=AnalysisMode.DEEP,
+        engine_paths=(_portfolio_engine_path(AnalysisMode.DEEP),),
+        reason="Forced portfolio briefing routed to the PI-1 portfolio analyzer.",
+    )
+
+
 def run_interaction(
     query: str,
     *,
@@ -210,13 +224,14 @@ def run_interaction(
     config_path: str = "config/providers.yaml",
     degraded: bool = False,
     context_symbols: tuple[str, ...] = (),
+    force_portfolio: bool = False,
 ) -> InteractionResult:
     """Run a natural-language prompt through the existing engine path."""
 
     if providers not in {"mock", "configured"}:
         raise ValueError("providers must be 'mock' or 'configured'")
 
-    plan = route_query(query, context_symbols=context_symbols)
+    plan = force_portfolio_query(query) if force_portfolio else route_query(query, context_symbols=context_symbols)
 
     if plan.intent is InteractionIntent.UNKNOWN:
         output = (
@@ -264,7 +279,11 @@ def run_interaction(
 
 
 def _run_positions(*, providers: str, config_path: str, degraded: bool) -> str:
-    router = build_mock_router(degraded=degraded) if providers == "mock" else build_configured_router(config_path, degraded=degraded)
+    router = (
+        build_mock_router(degraded=degraded)
+        if providers == "mock"
+        else build_configured_router(config_path, degraded=degraded)
+    )
     return _format_positions(router.get_positions())
 
 
@@ -275,7 +294,11 @@ def _run_portfolio_analysis(
     config_path: str,
     degraded: bool,
 ) -> PortfolioAnalysisResult:
-    router = build_mock_router(degraded=degraded) if providers == "mock" else build_configured_router(config_path, degraded=degraded)
+    router = (
+        build_mock_router(degraded=degraded)
+        if providers == "mock"
+        else build_configured_router(config_path, degraded=degraded)
+    )
     request = PortfolioAnalysisRequest(
         question=plan.query,
         kind=_portfolio_question_kind(plan.query.lower()),
