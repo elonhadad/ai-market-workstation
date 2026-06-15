@@ -28,6 +28,10 @@ from ai_market_workstation.models import (
     PortfolioComparisonBaseline,
     PortfolioComparisonRequest,
     PortfolioAnalysisRequest,
+    PortfolioPI3Request,
+    PortfolioReviewWorkflow,
+    PortfolioTrendWindowPolicy,
+    PortfolioTrendWindowRequest,
     ProviderHealth,
     ProviderResult,
     Quote,
@@ -35,10 +39,26 @@ from ai_market_workstation.models import (
 )
 from ai_market_workstation.portfolio import analyze_portfolio_with_router
 from ai_market_workstation.portfolio_history import (
+    DEFAULT_PORTFOLIO_SCOPE_ID,
     PortfolioSnapshotCaptureError,
     build_portfolio_snapshot,
     compare_portfolio_history,
     default_portfolio_scope,
+)
+from ai_market_workstation.portfolio_pi3 import (
+    build_review_assistant,
+    build_weekly_portfolio_summary,
+    compute_portfolio_trends,
+    compute_recurring_risks,
+    score_portfolio_health,
+    select_trend_window,
+)
+from ai_market_workstation.portfolio_pi3_formatters import (
+    format_pi3_health_report,
+    format_pi3_recurring_risk_report,
+    format_pi3_review_assistant_report,
+    format_pi3_trend_report,
+    format_pi3_weekly_summary_report,
 )
 from ai_market_workstation.providers.ibkr import IbkrProvider
 from ai_market_workstation.response import format_analysis, format_portfolio_comparison
@@ -107,6 +127,24 @@ def build_parser() -> argparse.ArgumentParser:
     compare.add_argument("--scope", help="Local portfolio scope id")
     compare.add_argument("--verbose", action="store_true", help="Show compatibility details")
 
+    trend = portfolio_subparsers.add_parser("trend", help="Format a PI-3 stored-history trend report")
+    _add_pi3_history_options(trend)
+    trend.add_argument("--days", type=_positive_int, default=7, help="Lookback days for stored snapshots")
+
+    weekly = portfolio_subparsers.add_parser("weekly-summary", help="Format a PI-3 weekly summary report")
+    _add_pi3_history_options(weekly)
+
+    recurring = portfolio_subparsers.add_parser("recurring-risks", help="Format a PI-3 recurring-risk report")
+    _add_pi3_history_options(recurring)
+    recurring.add_argument("--days", type=_positive_int, default=30, help="Lookback days for stored snapshots")
+
+    health_report = portfolio_subparsers.add_parser("health", help="Format a PI-3 latest stored health report")
+    _add_pi3_history_options(health_report)
+
+    review = portfolio_subparsers.add_parser("review", help="Format a PI-3 portfolio review report")
+    _add_pi3_history_options(review)
+    review.add_argument("--baseline", choices=["last-review"], default="last-review")
+
     ibkr = subparsers.add_parser("ibkr", help="Read-only local IBKR checks")
     ibkr_subparsers = ibkr.add_subparsers(dest="ibkr_command", required=True)
 
@@ -131,6 +169,19 @@ def build_parser() -> argparse.ArgumentParser:
     candles.add_argument("--limit", type=int, default=5, help="Maximum candles to print")
     _add_ibkr_options(candles)
     return parser
+
+
+def _add_pi3_history_options(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--db-path", default=str(DEFAULT_PORTFOLIO_HISTORY_DB), help="Local SQLite history path")
+    parser.add_argument("--scope", default=DEFAULT_PORTFOLIO_SCOPE_ID, help="Local portfolio scope id")
+    parser.add_argument("--verbose", action="store_true", help="Reserved for compatibility details")
+
+
+def _positive_int(value: str) -> int:
+    parsed = int(value)
+    if parsed < 1:
+        raise argparse.ArgumentTypeError("value must be at least 1")
+    return parsed
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -195,6 +246,16 @@ def _handle_portfolio(args: argparse.Namespace) -> int:
         return _handle_portfolio_history(args)
     if args.portfolio_command == "compare":
         return _handle_portfolio_compare(args)
+    if args.portfolio_command == "trend":
+        return _handle_portfolio_pi3_trend(args)
+    if args.portfolio_command == "weekly-summary":
+        return _handle_portfolio_pi3_weekly_summary(args)
+    if args.portfolio_command == "recurring-risks":
+        return _handle_portfolio_pi3_recurring_risks(args)
+    if args.portfolio_command == "health":
+        return _handle_portfolio_pi3_health(args)
+    if args.portfolio_command == "review":
+        return _handle_portfolio_pi3_review(args)
     return 2
 
 
@@ -331,6 +392,113 @@ def _handle_portfolio_compare(args: argparse.Namespace) -> int:
 
     print(format_portfolio_comparison(result, verbose=args.verbose))
     return 0
+
+
+def _handle_portfolio_pi3_trend(args: argparse.Namespace) -> int:
+    code, snapshots = _load_pi3_snapshots(args)
+    if code != 0 or not snapshots:
+        return code
+    request = _pi3_request(
+        args.scope,
+        PortfolioTrendWindowPolicy.LOOKBACK_DAYS,
+        lookback_days=args.days,
+    )
+    window = select_trend_window(snapshots, request)
+    result = compute_portfolio_trends(window)
+    if not result.trend_available:
+        print("trend-unavailable")
+    print(format_pi3_trend_report(result))
+    return 0
+
+
+def _handle_portfolio_pi3_weekly_summary(args: argparse.Namespace) -> int:
+    code, snapshots = _load_pi3_snapshots(args)
+    if code != 0 or not snapshots:
+        return code
+    request = _pi3_request(args.scope, PortfolioTrendWindowPolicy.WEEK_TO_DATE)
+    print(format_pi3_weekly_summary_report(build_weekly_portfolio_summary(snapshots, request)))
+    return 0
+
+
+def _handle_portfolio_pi3_recurring_risks(args: argparse.Namespace) -> int:
+    code, snapshots = _load_pi3_snapshots(args)
+    if code != 0 or not snapshots:
+        return code
+    request = _pi3_request(
+        args.scope,
+        PortfolioTrendWindowPolicy.LOOKBACK_DAYS,
+        lookback_days=args.days,
+    )
+    window = select_trend_window(snapshots, request)
+    result = compute_recurring_risks(window)
+    if not result.recurrence_available:
+        print("recurrence-unavailable")
+    print(format_pi3_recurring_risk_report(result))
+    return 0
+
+
+def _handle_portfolio_pi3_health(args: argparse.Namespace) -> int:
+    code, snapshots = _load_pi3_snapshots(args)
+    if code != 0 or not snapshots:
+        return code
+    latest = _latest_snapshot(snapshots)
+    print(format_pi3_health_report(score_portfolio_health(latest), snapshot=latest))
+    return 0
+
+
+def _handle_portfolio_pi3_review(args: argparse.Namespace) -> int:
+    code, snapshots = _load_pi3_snapshots(args)
+    if code != 0 or not snapshots:
+        return code
+    request = _pi3_request(args.scope, PortfolioTrendWindowPolicy.ALL_AVAILABLE)
+    workflow = PortfolioReviewWorkflow.LAST_REVIEW
+    print(format_pi3_review_assistant_report(build_review_assistant(snapshots, request, workflow=workflow)))
+    return 0
+
+
+def _load_pi3_snapshots(args: argparse.Namespace):
+    db_path = Path(args.db_path)
+    if not db_path.exists():
+        print(f"history-unavailable: No portfolio history found at {db_path}.")
+        return 0, ()
+
+    store = PortfolioHistoryStore(db_path)
+    try:
+        metadata = store.list_snapshots_metadata(args.scope)
+        snapshots = tuple(
+            snapshot
+            for snapshot in (store.get_snapshot_by_id(item.snapshot_id) for item in metadata)
+            if snapshot is not None
+        )
+    except PortfolioHistoryStorageError as exc:
+        print(f"Portfolio history read failed: {exc}", file=sys.stderr)
+        return 1, ()
+
+    if not snapshots:
+        print(f"history-unavailable: No snapshots found for scope {args.scope} in {db_path}.")
+    return 0, snapshots
+
+
+def _pi3_request(
+    scope_id: str,
+    policy: PortfolioTrendWindowPolicy,
+    *,
+    lookback_days: int = 7,
+) -> PortfolioPI3Request:
+    return PortfolioPI3Request(
+        portfolio_scope_id=scope_id,
+        window=PortfolioTrendWindowRequest(policy=policy, lookback_days=lookback_days),
+    )
+
+
+def _latest_snapshot(snapshots):
+    return sorted(
+        snapshots,
+        key=lambda snapshot: (
+            snapshot.captured_at_utc,
+            snapshot.snapshot_id if snapshot.snapshot_id is not None else -1,
+        ),
+    )[-1]
 
 
 def _comparison_baseline_from_cli(value: str) -> PortfolioComparisonBaseline:
