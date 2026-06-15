@@ -802,6 +802,99 @@ class PortfolioHealthMovement:
     limitations: tuple[str, ...] = field(default_factory=tuple)
 
 
+class PortfolioTrendDirection(str, Enum):
+    IMPROVING = "improving"
+    DETERIORATING = "deteriorating"
+    INCREASING = "increasing"
+    DECREASING = "decreasing"
+    MIXED = "mixed"
+    FLAT = "flat"
+    VOLATILE = "volatile"
+    INSUFFICIENT_HISTORY = "insufficient_history"
+    NOT_COMPARABLE = "not_comparable"
+    DELTA_ONLY = "delta_only"
+    RANK_CHURN = "rank_churn"
+    CHANGED = "changed"
+    COVERAGE_DRIVEN = "coverage_driven"
+    UNAVAILABLE = "unavailable"
+
+
+@dataclass(frozen=True)
+class PortfolioTrendPoint:
+    snapshot_id: int | None
+    captured_at_utc: str
+    captured_at_israel: str
+    market_date_et: str
+    value: float | None
+
+
+@dataclass(frozen=True)
+class PortfolioMetricTrend:
+    metric_name: str
+    subject: str
+    direction: PortfolioTrendDirection
+    trend_available: bool
+    delta_available: bool
+    material: bool
+    baseline_value: float | None
+    current_value: float | None
+    delta: float | None
+    threshold: float | None
+    interval_directions: tuple[int, ...] = field(default_factory=tuple)
+    points: tuple[PortfolioTrendPoint, ...] = field(default_factory=tuple)
+    coverage_driven: bool = False
+    confidence_caps: tuple[str, ...] = field(default_factory=tuple)
+    limitations: tuple[str, ...] = field(default_factory=tuple)
+
+
+@dataclass(frozen=True)
+class PortfolioRankTrendPoint:
+    snapshot_id: int | None
+    captured_at_utc: str
+    captured_at_israel: str
+    market_date_et: str
+    symbol: str | None
+    rank: int | None
+    score: float | None
+
+
+@dataclass(frozen=True)
+class PortfolioRankTrend:
+    ranking_name: PortfolioSnapshotRankName
+    direction: PortfolioTrendDirection
+    trend_available: bool
+    delta_available: bool
+    material: bool
+    rank_churn: bool
+    baseline_symbol: str | None
+    current_symbol: str | None
+    baseline_rank: int | None
+    current_rank: int | None
+    rank_delta: int | None
+    score_delta: float | None
+    points: tuple[PortfolioRankTrendPoint, ...] = field(default_factory=tuple)
+    confidence_caps: tuple[str, ...] = field(default_factory=tuple)
+    limitations: tuple[str, ...] = field(default_factory=tuple)
+
+
+@dataclass(frozen=True)
+class PortfolioTrendResult:
+    window: PortfolioTrendWindowSelection
+    compatibility: PortfolioPI3CompatibilityValidation
+    result_available: bool
+    trend_available: bool
+    snapshot_ids: tuple[int | None, ...]
+    independent_snapshot_ids: tuple[int | None, ...]
+    independent_snapshot_count: int
+    excluded_duplicate_snapshot_ids: tuple[int | None, ...] = field(default_factory=tuple)
+    excluded_near_duplicate_snapshot_ids: tuple[int | None, ...] = field(default_factory=tuple)
+    metric_trends: tuple[PortfolioMetricTrend, ...] = field(default_factory=tuple)
+    rank_trends: tuple[PortfolioRankTrend, ...] = field(default_factory=tuple)
+    health_trend: PortfolioMetricTrend | None = None
+    confidence_caps: tuple[str, ...] = field(default_factory=tuple)
+    limitations: tuple[str, ...] = field(default_factory=tuple)
+
+
 @dataclass(frozen=True)
 class PortfolioPI3Result:
     request: PortfolioPI3Request

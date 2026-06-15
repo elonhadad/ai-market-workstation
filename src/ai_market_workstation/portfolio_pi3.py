@@ -2,14 +2,15 @@
 
 Phase 1 defines request/result contracts, deterministic trend-window selection,
 and compatibility validation. Phase 2 adds deterministic portfolio health
-scoring and health movement classification. This module intentionally does not
-calculate trends, recurring risks, weekly summaries, review workflows, or
-formatted responses.
+scoring and health movement classification. Phase 3 adds conservative stored
+snapshot trend detection. This module intentionally does not calculate
+recurring risks, weekly summaries, review workflows, or formatted responses.
 """
 
 from __future__ import annotations
 
-from datetime import date, timedelta
+from dataclasses import dataclass
+from datetime import date, datetime, timedelta, timezone
 from typing import Iterable
 
 from ai_market_workstation.models import (
@@ -19,11 +20,19 @@ from ai_market_workstation.models import (
     PortfolioHealthMovement,
     PortfolioHealthMovementDirection,
     PortfolioHealthScore,
+    PortfolioMetricTrend,
     PortfolioPI3CompatibilityValidation,
     PortfolioPI3Request,
     PortfolioPI3VersionMetadata,
+    PortfolioRankTrend,
+    PortfolioRankTrendPoint,
     PortfolioSnapshot,
     PortfolioSnapshotPosition,
+    PortfolioSnapshotRankName,
+    PortfolioSnapshotRanking,
+    PortfolioTrendDirection,
+    PortfolioTrendPoint,
+    PortfolioTrendResult,
     PortfolioTrendWindowPolicy,
     PortfolioTrendWindowSelection,
 )
@@ -40,6 +49,9 @@ HEALTH_BAND_HYSTERESIS_MARGIN = 3.0
 COVERAGE_PCT_MATERIALITY_THRESHOLD = 10.0
 COVERAGE_FIELD_COUNT_MATERIALITY_THRESHOLD = 2
 UNKNOWN_HEALTH_COMPONENT_SCORE = 50.0
+NEAR_DUPLICATE_CAPTURE_MINUTES = 60
+RANK_SCORE_MATERIALITY_THRESHOLD = 5.0
+RANK_SCORE_CHURN_THRESHOLD = 3.0
 
 _HEALTH_COMPONENT_WEIGHTS = {
     "pnl_contribution_quality": 15.0,
@@ -53,10 +65,30 @@ _HEALTH_COMPONENT_WEIGHTS = {
 
 _NON_COVERAGE_CATEGORIES = {"market", "technical", "exposure", "risk"}
 _COVERAGE_CATEGORIES = {"coverage"}
+_TRENDABLE_POSITION_METRICS = (
+    "broker_pnl",
+    "broker_pnl_pct",
+    "market_value",
+    "support_distance",
+    "technical_score",
+    "attention_score",
+    "confidence_score",
+    "data_quality_score",
+)
+_LOWER_IS_BETTER_METRICS = {"attention_score", "data_quality_score"}
+_NEUTRAL_METRICS = {"market_value"}
 
 
 class PortfolioPI3WindowSelectionError(ValueError):
     """Raised when a PI-3 trend window request is internally inconsistent."""
+
+
+@dataclass(frozen=True)
+class _IndependentSnapshotSelection:
+    snapshots: tuple[PortfolioSnapshot, ...]
+    excluded_duplicate_snapshot_ids: tuple[int | None, ...]
+    excluded_near_duplicate_snapshot_ids: tuple[int | None, ...]
+    limitations: tuple[str, ...]
 
 
 def default_pi3_version_metadata() -> PortfolioPI3VersionMetadata:
@@ -278,6 +310,77 @@ def classify_health_movement(
     )
 
 
+def compute_portfolio_trends(
+    window: PortfolioTrendWindowSelection,
+    *,
+    compatibility: PortfolioPI3CompatibilityValidation | None = None,
+) -> PortfolioTrendResult:
+    """Compute conservative PI-3 trends from a selected stored snapshot window."""
+
+    selected_snapshots = _sort_snapshots(window.snapshots)
+    validation = compatibility or validate_pi3_snapshot_compatibility(
+        selected_snapshots,
+        portfolio_scope_id=window.portfolio_scope_id,
+    )
+    confidence_caps = list(validation.confidence_caps)
+    limitations = [*window.limitations, *validation.limitations]
+    independent = _select_independent_snapshots(
+        selected_snapshots,
+        include_intraday_duplicates=window.request.include_intraday_duplicates,
+    )
+    limitations.extend(independent.limitations)
+    independent_count = len(independent.snapshots)
+    snapshot_ids = tuple(snapshot.snapshot_id for snapshot in selected_snapshots)
+    independent_snapshot_ids = tuple(snapshot.snapshot_id for snapshot in independent.snapshots)
+
+    if independent_count == 0:
+        limitations.append("Trend is unavailable because insufficient independent snapshot history was selected.")
+    elif independent_count == 1:
+        limitations.append("Trend is unavailable because fewer than two independent snapshots were selected.")
+    elif independent_count == 2:
+        confidence_caps.append("two_snapshots_delta_only:60")
+        limitations.append("Two independent snapshots support delta language only, not trend language.")
+
+    if not validation.comparable:
+        limitations.append("Trend is unavailable because selected snapshots are not comparable.")
+        return PortfolioTrendResult(
+            window=window,
+            compatibility=validation,
+            result_available=False,
+            trend_available=False,
+            snapshot_ids=snapshot_ids,
+            independent_snapshot_ids=independent_snapshot_ids,
+            independent_snapshot_count=independent_count,
+            excluded_duplicate_snapshot_ids=independent.excluded_duplicate_snapshot_ids,
+            excluded_near_duplicate_snapshot_ids=independent.excluded_near_duplicate_snapshot_ids,
+            confidence_caps=tuple(_dedupe_strings(confidence_caps)),
+            limitations=tuple(_dedupe_strings(limitations)),
+        )
+
+    metric_trends = _compute_metric_trends(independent.snapshots, validation)
+    health_trend = _compute_health_trend(independent.snapshots, validation)
+    rank_trends = _compute_rank_trends(independent.snapshots, validation)
+    result_available = independent_count >= 2
+    trend_available = independent_count >= 3
+
+    return PortfolioTrendResult(
+        window=window,
+        compatibility=validation,
+        result_available=result_available,
+        trend_available=trend_available,
+        snapshot_ids=snapshot_ids,
+        independent_snapshot_ids=independent_snapshot_ids,
+        independent_snapshot_count=independent_count,
+        excluded_duplicate_snapshot_ids=independent.excluded_duplicate_snapshot_ids,
+        excluded_near_duplicate_snapshot_ids=independent.excluded_near_duplicate_snapshot_ids,
+        metric_trends=metric_trends,
+        rank_trends=rank_trends,
+        health_trend=health_trend,
+        confidence_caps=tuple(_dedupe_strings(confidence_caps)),
+        limitations=tuple(_dedupe_strings(limitations)),
+    )
+
+
 def select_trend_window(
     snapshots: Iterable[PortfolioSnapshot],
     request: PortfolioPI3Request,
@@ -486,6 +589,928 @@ def _unique_strings(values: Iterable[str]) -> tuple[str, ...]:
 
 def _unique_ints(values: Iterable[int]) -> tuple[int, ...]:
     return tuple(sorted(set(values)))
+
+
+def _select_independent_snapshots(
+    snapshots: tuple[PortfolioSnapshot, ...],
+    *,
+    include_intraday_duplicates: bool,
+) -> _IndependentSnapshotSelection:
+    exact_filtered, exact_excluded = _exclude_exact_duplicates(snapshots)
+    independent: list[PortfolioSnapshot] = []
+    near_excluded: list[int | None] = []
+    limitations: list[str] = []
+
+    for snapshot in exact_filtered:
+        if not independent:
+            independent.append(snapshot)
+            continue
+        prior = independent[-1]
+        if not _same_market_bucket(prior, snapshot):
+            independent.append(snapshot)
+            continue
+        minutes_apart = _capture_minutes_between(prior, snapshot)
+        material_intraday = _snapshots_have_material_movement(prior, snapshot)
+        should_exclude = False
+        if minutes_apart is not None and minutes_apart < NEAR_DUPLICATE_CAPTURE_MINUTES and not material_intraday:
+            should_exclude = True
+        elif not include_intraday_duplicates:
+            should_exclude = True
+        if should_exclude:
+            near_excluded.append(prior.snapshot_id)
+            independent[-1] = snapshot
+        else:
+            independent.append(snapshot)
+
+    if exact_excluded:
+        limitations.append("Exact duplicate snapshots were excluded from PI-3 trend counts.")
+    if near_excluded:
+        limitations.append("Near-duplicate snapshots were excluded from PI-3 independent trend counts.")
+
+    return _IndependentSnapshotSelection(
+        snapshots=tuple(independent),
+        excluded_duplicate_snapshot_ids=tuple(exact_excluded),
+        excluded_near_duplicate_snapshot_ids=tuple(near_excluded),
+        limitations=tuple(limitations),
+    )
+
+
+def _exclude_exact_duplicates(
+    snapshots: tuple[PortfolioSnapshot, ...],
+) -> tuple[tuple[PortfolioSnapshot, ...], tuple[int | None, ...]]:
+    grouped: dict[tuple, list[PortfolioSnapshot]] = {}
+    for snapshot in snapshots:
+        grouped.setdefault(_snapshot_duplicate_fingerprint(snapshot), []).append(snapshot)
+
+    kept = []
+    excluded = []
+    for group in grouped.values():
+        ordered = _sort_snapshots(tuple(group))
+        kept.append(ordered[-1])
+        excluded.extend(snapshot.snapshot_id for snapshot in ordered[:-1])
+    return _sort_snapshots(tuple(kept)), tuple(excluded)
+
+
+def _snapshot_duplicate_fingerprint(snapshot: PortfolioSnapshot) -> tuple:
+    positions = tuple(
+        sorted(
+            (
+                position.canonical_symbol,
+                position.quantity,
+                position.market_value,
+                position.broker_pnl,
+                position.broker_pnl_pct,
+                position.pnl_source,
+                position.support_distance_pct,
+                position.technical_score,
+                position.attention_score,
+                position.data_quality_score,
+                position.confidence_score,
+                position.freshness.value,
+            )
+            for position in snapshot.positions
+        )
+    )
+    rankings = tuple(
+        sorted(
+            (
+                ranking.ranking_name.value,
+                ranking.ranking_method,
+                ranking.ranking_version,
+                ranking.canonical_symbol,
+                ranking.rank,
+                ranking.score,
+            )
+            for ranking in snapshot.rankings
+        )
+    )
+    version = (
+        snapshot.version.snapshot_schema_version,
+        snapshot.version.engine_version,
+        snapshot.version.confidence_model_version,
+        snapshot.version.pi_version,
+    )
+    return (
+        snapshot.scope.portfolio_scope_id,
+        snapshot.market_date_et,
+        snapshot.market_session,
+        snapshot.position_count,
+        snapshot.total_market_value,
+        snapshot.total_broker_reported_pnl,
+        snapshot.total_estimated_pnl,
+        snapshot.portfolio_confidence,
+        positions,
+        rankings,
+        version,
+    )
+
+
+def _same_market_bucket(left: PortfolioSnapshot, right: PortfolioSnapshot) -> bool:
+    return (
+        left.scope.portfolio_scope_id == right.scope.portfolio_scope_id
+        and left.market_date_et == right.market_date_et
+        and left.market_session == right.market_session
+    )
+
+
+def _capture_minutes_between(left: PortfolioSnapshot, right: PortfolioSnapshot) -> float | None:
+    left_dt = _parse_snapshot_timestamp(left.captured_at_utc)
+    right_dt = _parse_snapshot_timestamp(right.captured_at_utc)
+    if left_dt is None or right_dt is None:
+        return None
+    return abs((right_dt - left_dt).total_seconds()) / 60.0
+
+
+def _parse_snapshot_timestamp(value: str) -> datetime | None:
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        return parsed.replace(tzinfo=timezone.utc)
+    return parsed
+
+
+def _snapshots_have_material_movement(left: PortfolioSnapshot, right: PortfolioSnapshot) -> bool:
+    symbols = _common_position_symbols((left, right))
+    for symbol in symbols:
+        for metric_name in _TRENDABLE_POSITION_METRICS:
+            left_value = _metric_value(left, symbol, metric_name)
+            right_value = _metric_value(right, symbol, metric_name)
+            if left_value is None or right_value is None:
+                continue
+            threshold = _metric_threshold(metric_name, left, right, symbol)
+            if threshold is not None and _metric_material(
+                metric_name,
+                left_value,
+                right_value,
+                threshold,
+            ):
+                return True
+
+    health_movement = classify_health_movement(
+        current=score_portfolio_health(right),
+        baseline=score_portfolio_health(left),
+        compatibility=validate_pi3_snapshot_compatibility((left, right), portfolio_scope_id=left.scope.portfolio_scope_id),
+    )
+    if health_movement.material:
+        return True
+
+    for ranking_name in PortfolioSnapshotRankName:
+        material, rank_churn = _rank_end_movement((left, right), ranking_name)
+        if material and not rank_churn:
+            return True
+    return False
+
+
+def _compute_metric_trends(
+    snapshots: tuple[PortfolioSnapshot, ...],
+    compatibility: PortfolioPI3CompatibilityValidation,
+) -> tuple[PortfolioMetricTrend, ...]:
+    if not snapshots:
+        return ()
+    trends = []
+    symbols = _common_position_symbols(snapshots)
+    for symbol in symbols:
+        for metric_name in _TRENDABLE_POSITION_METRICS:
+            trends.append(_build_metric_trend(snapshots, symbol, metric_name, compatibility))
+    return tuple(trends)
+
+
+def _common_position_symbols(snapshots: tuple[PortfolioSnapshot, ...]) -> tuple[str, ...]:
+    if not snapshots:
+        return ()
+    symbol_sets = [
+        {position.canonical_symbol for position in snapshot.positions}
+        for snapshot in snapshots
+    ]
+    return tuple(sorted(set.intersection(*symbol_sets))) if symbol_sets else ()
+
+
+def _build_metric_trend(
+    snapshots: tuple[PortfolioSnapshot, ...],
+    subject: str,
+    metric_name: str,
+    compatibility: PortfolioPI3CompatibilityValidation,
+) -> PortfolioMetricTrend:
+    values = tuple(_metric_value(snapshot, subject, metric_name) for snapshot in snapshots)
+    points = tuple(
+        _trend_point(snapshot, value)
+        for snapshot, value in zip(snapshots, values, strict=True)
+    )
+    limitations = []
+    confidence_caps = list(compatibility.confidence_caps)
+    if not compatibility.trend_available:
+        limitations.append("Metric trend is unavailable because selected snapshots are not comparable.")
+        return _metric_trend(
+            metric_name,
+            subject,
+            PortfolioTrendDirection.NOT_COMPARABLE,
+            False,
+            False,
+            False,
+            values,
+            None,
+            (),
+            points,
+            confidence_caps,
+            limitations,
+        )
+    if len(snapshots) < 2:
+        limitations.append("Metric trend is unavailable because fewer than two independent snapshots were selected.")
+        return _metric_trend(
+            metric_name,
+            subject,
+            PortfolioTrendDirection.INSUFFICIENT_HISTORY,
+            False,
+            False,
+            False,
+            values,
+            None,
+            (),
+            points,
+            confidence_caps,
+            limitations,
+        )
+    if any(value is None for value in values):
+        limitations.append("Metric trend is unavailable because a comparable stored metric is missing.")
+        return _metric_trend(
+            metric_name,
+            subject,
+            PortfolioTrendDirection.UNAVAILABLE,
+            False,
+            False,
+            False,
+            values,
+            None,
+            (),
+            points,
+            confidence_caps,
+            limitations,
+        )
+
+    threshold = _metric_threshold(metric_name, snapshots[0], snapshots[-1], subject)
+    if threshold is None:
+        limitations.append("Metric trend is unavailable because the materiality denominator is unavailable.")
+        return _metric_trend(
+            metric_name,
+            subject,
+            PortfolioTrendDirection.UNAVAILABLE,
+            False,
+            False,
+            False,
+            values,
+            None,
+            (),
+            points,
+            confidence_caps,
+            limitations,
+        )
+
+    direction, trend_available, delta_available, material, interval_directions, more_limitations = (
+        _classify_numeric_trend(
+            metric_name,
+            tuple(float(value) for value in values if value is not None),
+            threshold,
+        )
+    )
+    limitations.extend(more_limitations)
+    coverage_driven = metric_name in {"confidence_score", "data_quality_score"}
+    if coverage_driven and direction in (
+        PortfolioTrendDirection.IMPROVING,
+        PortfolioTrendDirection.DETERIORATING,
+    ):
+        direction = PortfolioTrendDirection.COVERAGE_DRIVEN
+        limitations.append("Confidence or data-quality score movement is coverage-driven, not market-driven.")
+
+    return _metric_trend(
+        metric_name,
+        subject,
+        direction,
+        trend_available,
+        delta_available,
+        material,
+        values,
+        threshold,
+        interval_directions,
+        points,
+        confidence_caps,
+        limitations,
+        coverage_driven=coverage_driven and material,
+    )
+
+
+def _metric_trend(
+    metric_name: str,
+    subject: str,
+    direction: PortfolioTrendDirection,
+    trend_available: bool,
+    delta_available: bool,
+    material: bool,
+    values: tuple[float | None, ...],
+    threshold: float | None,
+    interval_directions: tuple[int, ...],
+    points: tuple[PortfolioTrendPoint, ...],
+    confidence_caps: list[str],
+    limitations: list[str],
+    *,
+    coverage_driven: bool = False,
+) -> PortfolioMetricTrend:
+    baseline = values[0] if values else None
+    current = values[-1] if values else None
+    delta = None if baseline is None or current is None else current - baseline
+    return PortfolioMetricTrend(
+        metric_name=metric_name,
+        subject=subject,
+        direction=direction,
+        trend_available=trend_available,
+        delta_available=delta_available,
+        material=material,
+        baseline_value=_round_optional(baseline),
+        current_value=_round_optional(current),
+        delta=_round_optional(delta),
+        threshold=_round_optional(threshold),
+        interval_directions=interval_directions,
+        points=points,
+        coverage_driven=coverage_driven,
+        confidence_caps=tuple(_dedupe_strings(confidence_caps)),
+        limitations=tuple(_dedupe_strings(limitations)),
+    )
+
+
+def _trend_point(snapshot: PortfolioSnapshot, value: float | None) -> PortfolioTrendPoint:
+    return PortfolioTrendPoint(
+        snapshot_id=snapshot.snapshot_id,
+        captured_at_utc=snapshot.captured_at_utc,
+        captured_at_israel=snapshot.captured_at_israel,
+        market_date_et=snapshot.market_date_et,
+        value=_round_optional(value),
+    )
+
+
+def _metric_value(snapshot: PortfolioSnapshot, symbol: str, metric_name: str) -> float | None:
+    position = _position_by_symbol(snapshot, symbol)
+    if position is None:
+        return None
+    if metric_name == "broker_pnl":
+        return position.broker_pnl
+    if metric_name == "broker_pnl_pct":
+        return position.broker_pnl_pct
+    if metric_name == "market_value":
+        return position.market_value
+    if metric_name == "support_distance":
+        return position.support_distance_pct
+    if metric_name == "technical_score":
+        return float(position.technical_score) if position.technical_score is not None else None
+    if metric_name == "attention_score":
+        return position.attention_score
+    if metric_name == "confidence_score":
+        return float(position.confidence_score)
+    if metric_name == "data_quality_score":
+        return position.data_quality_score
+    return None
+
+
+def _position_by_symbol(snapshot: PortfolioSnapshot, symbol: str) -> PortfolioSnapshotPosition | None:
+    for position in snapshot.positions:
+        if position.canonical_symbol == symbol:
+            return position
+    return None
+
+
+def _metric_threshold(
+    metric_name: str,
+    baseline: PortfolioSnapshot,
+    current: PortfolioSnapshot,
+    subject: str,
+) -> float | None:
+    baseline_position = _position_by_symbol(baseline, subject)
+    current_position = _position_by_symbol(current, subject)
+    if metric_name == "broker_pnl_pct":
+        return 2.0
+    if metric_name in {"technical_score", "attention_score", "confidence_score", "data_quality_score"}:
+        return 5.0
+    if metric_name == "support_distance":
+        return 2.0
+    if metric_name in {"broker_pnl", "market_value"}:
+        candidates = []
+        market_values = [
+            position.market_value
+            for position in (baseline_position, current_position)
+            if position is not None and position.market_value is not None
+        ]
+        if market_values:
+            candidates.append(max(abs(value) for value in market_values) * 0.01)
+        portfolio_values = [
+            value
+            for value in (baseline.total_market_value, current.total_market_value)
+            if value is not None
+        ]
+        if portfolio_values:
+            candidates.append(max(abs(value) for value in portfolio_values) * 0.0025)
+        return max(candidates) if candidates else None
+    return None
+
+
+def _metric_material(
+    metric_name: str,
+    baseline_value: float,
+    current_value: float,
+    threshold: float,
+) -> bool:
+    if abs(current_value - baseline_value) >= threshold:
+        return True
+    if metric_name == "support_distance":
+        return _support_pressure_band(baseline_value) != _support_pressure_band(current_value)
+    return False
+
+
+def _support_pressure_band(distance_pct: float) -> str:
+    if distance_pct <= 3.0:
+        return "high"
+    if distance_pct <= 7.0:
+        return "moderate"
+    return "not_near_support"
+
+
+def _classify_numeric_trend(
+    metric_name: str,
+    values: tuple[float, ...],
+    threshold: float,
+) -> tuple[PortfolioTrendDirection, bool, bool, bool, tuple[int, ...], tuple[str, ...]]:
+    limitations: list[str] = []
+    if len(values) < 2:
+        limitations.append("Trend is unavailable because fewer than two independent snapshots were selected.")
+        return (
+            PortfolioTrendDirection.INSUFFICIENT_HISTORY,
+            False,
+            False,
+            False,
+            (),
+            tuple(limitations),
+        )
+
+    baseline_value = values[0]
+    current_value = values[-1]
+    material = _metric_material(metric_name, baseline_value, current_value, threshold)
+    intervals = _interval_directions(values)
+    if len(values) == 2:
+        if not material:
+            limitations.append("Metric movement is below materiality thresholds.")
+            return PortfolioTrendDirection.FLAT, False, True, False, intervals, tuple(limitations)
+        limitations.append("Two independent snapshots support delta language only, not trend language.")
+        return PortfolioTrendDirection.DELTA_ONLY, False, True, True, intervals, tuple(limitations)
+
+    if not material:
+        limitations.append("Metric movement is below materiality thresholds.")
+        return PortfolioTrendDirection.FLAT, True, True, False, intervals, tuple(limitations)
+
+    end_sign = _sign(current_value - baseline_value)
+    if end_sign == 0:
+        limitations.append("Metric movement is flat after materiality checks.")
+        return PortfolioTrendDirection.FLAT, True, True, False, intervals, tuple(limitations)
+    if _has_dominating_retraced_spike(values, end_sign):
+        limitations.append("Metric movement is volatile because a single spike retraced materially.")
+        return PortfolioTrendDirection.VOLATILE, True, True, True, intervals, tuple(limitations)
+
+    same_direction_count = sum(1 for direction in intervals if direction == end_sign)
+    same_direction_ratio = same_direction_count / len(intervals) if intervals else 0.0
+    median_direction = _median_interval_direction(values)
+    if same_direction_ratio >= 0.60 and median_direction == end_sign:
+        return _oriented_direction(metric_name, end_sign), True, True, True, intervals, tuple(limitations)
+
+    limitations.append("Metric movement is mixed because interval direction is inconsistent.")
+    return PortfolioTrendDirection.MIXED, True, True, True, intervals, tuple(limitations)
+
+
+def _interval_directions(values: tuple[float, ...]) -> tuple[int, ...]:
+    return tuple(_sign(right - left) for left, right in zip(values, values[1:], strict=False))
+
+
+def _median_interval_direction(values: tuple[float, ...]) -> int:
+    deltas = sorted(right - left for left, right in zip(values, values[1:], strict=False))
+    if not deltas:
+        return 0
+    midpoint = len(deltas) // 2
+    if len(deltas) % 2:
+        median = deltas[midpoint]
+    else:
+        median = (deltas[midpoint - 1] + deltas[midpoint]) / 2.0
+    return _sign(median)
+
+
+def _has_dominating_retraced_spike(values: tuple[float, ...], end_sign: int) -> bool:
+    end_delta = values[-1] - values[0]
+    if end_delta == 0:
+        return False
+    if end_sign > 0:
+        peak = max(values[1:-1], default=values[-1])
+        retrace = peak - values[-1]
+    else:
+        trough = min(values[1:-1], default=values[-1])
+        retrace = values[-1] - trough
+    return retrace > abs(end_delta) * 0.5
+
+
+def _oriented_direction(metric_name: str, sign: int) -> PortfolioTrendDirection:
+    if metric_name in _NEUTRAL_METRICS:
+        return PortfolioTrendDirection.INCREASING if sign > 0 else PortfolioTrendDirection.DECREASING
+    if metric_name in _LOWER_IS_BETTER_METRICS:
+        return PortfolioTrendDirection.IMPROVING if sign < 0 else PortfolioTrendDirection.DETERIORATING
+    return PortfolioTrendDirection.IMPROVING if sign > 0 else PortfolioTrendDirection.DETERIORATING
+
+
+def _compute_health_trend(
+    snapshots: tuple[PortfolioSnapshot, ...],
+    compatibility: PortfolioPI3CompatibilityValidation,
+) -> PortfolioMetricTrend | None:
+    if not snapshots:
+        return None
+    health_scores = tuple(score_portfolio_health(snapshot) for snapshot in snapshots)
+    values = tuple(health.final_score for health in health_scores)
+    points = tuple(
+        _trend_point(snapshot, health.final_score)
+        for snapshot, health in zip(snapshots, health_scores, strict=True)
+    )
+    limitations: list[str] = []
+    confidence_caps = list(compatibility.confidence_caps)
+    for health in health_scores:
+        confidence_caps.extend(health.confidence_caps)
+        limitations.extend(health.limitations)
+
+    if not compatibility.health_movement_available:
+        limitations.append("Health trend is unavailable because selected snapshots are not comparable.")
+        return _metric_trend(
+            "health_score",
+            "portfolio",
+            PortfolioTrendDirection.NOT_COMPARABLE,
+            False,
+            False,
+            False,
+            values,
+            HEALTH_SCORE_MATERIALITY_THRESHOLD,
+            (),
+            points,
+            confidence_caps,
+            limitations,
+        )
+    if len(snapshots) < 2:
+        limitations.append("Health trend is unavailable because fewer than two independent snapshots were selected.")
+        return _metric_trend(
+            "health_score",
+            "portfolio",
+            PortfolioTrendDirection.INSUFFICIENT_HISTORY,
+            False,
+            False,
+            False,
+            values,
+            HEALTH_SCORE_MATERIALITY_THRESHOLD,
+            (),
+            points,
+            confidence_caps,
+            limitations,
+        )
+
+    movement = classify_health_movement(
+        current=health_scores[-1],
+        baseline=health_scores[0],
+        compatibility=compatibility,
+    )
+    confidence_caps.extend(movement.confidence_caps)
+    limitations.extend(movement.limitations)
+    intervals = _interval_directions(values)
+    if movement.direction is PortfolioHealthMovementDirection.UNAVAILABLE:
+        return _metric_trend(
+            "health_score",
+            "portfolio",
+            PortfolioTrendDirection.NOT_COMPARABLE,
+            False,
+            False,
+            False,
+            values,
+            HEALTH_SCORE_MATERIALITY_THRESHOLD,
+            intervals,
+            points,
+            confidence_caps,
+            limitations,
+        )
+    if movement.direction is PortfolioHealthMovementDirection.COVERAGE_DRIVEN:
+        return _metric_trend(
+            "health_score",
+            "portfolio",
+            PortfolioTrendDirection.COVERAGE_DRIVEN,
+            len(snapshots) >= 3,
+            True,
+            True,
+            values,
+            HEALTH_SCORE_MATERIALITY_THRESHOLD,
+            intervals,
+            points,
+            confidence_caps,
+            limitations,
+            coverage_driven=True,
+        )
+    if not movement.material or movement.direction is PortfolioHealthMovementDirection.UNCHANGED:
+        return _metric_trend(
+            "health_score",
+            "portfolio",
+            PortfolioTrendDirection.FLAT,
+            len(snapshots) >= 3,
+            True,
+            False,
+            values,
+            HEALTH_SCORE_MATERIALITY_THRESHOLD,
+            intervals,
+            points,
+            confidence_caps,
+            limitations,
+        )
+    if len(snapshots) == 2:
+        limitations.append("Two independent snapshots support health-score delta only, not trend language.")
+        return _metric_trend(
+            "health_score",
+            "portfolio",
+            PortfolioTrendDirection.DELTA_ONLY,
+            False,
+            True,
+            True,
+            values,
+            HEALTH_SCORE_MATERIALITY_THRESHOLD,
+            intervals,
+            points,
+            confidence_caps,
+            limitations,
+        )
+    if movement.direction is PortfolioHealthMovementDirection.MIXED:
+        return _metric_trend(
+            "health_score",
+            "portfolio",
+            PortfolioTrendDirection.MIXED,
+            True,
+            True,
+            True,
+            values,
+            HEALTH_SCORE_MATERIALITY_THRESHOLD,
+            intervals,
+            points,
+            confidence_caps,
+            limitations,
+        )
+
+    numeric_direction, trend_available, delta_available, material, intervals, more_limitations = (
+        _classify_numeric_trend("health_score", values, HEALTH_SCORE_MATERIALITY_THRESHOLD)
+    )
+    limitations.extend(more_limitations)
+    if numeric_direction in (PortfolioTrendDirection.IMPROVING, PortfolioTrendDirection.DETERIORATING):
+        expected = (
+            PortfolioTrendDirection.IMPROVING
+            if movement.direction is PortfolioHealthMovementDirection.STRONGER
+            else PortfolioTrendDirection.DETERIORATING
+        )
+        numeric_direction = expected if numeric_direction is expected else PortfolioTrendDirection.MIXED
+    return _metric_trend(
+        "health_score",
+        "portfolio",
+        numeric_direction,
+        trend_available,
+        delta_available,
+        material,
+        values,
+        HEALTH_SCORE_MATERIALITY_THRESHOLD,
+        intervals,
+        points,
+        confidence_caps,
+        limitations,
+    )
+
+
+def _compute_rank_trends(
+    snapshots: tuple[PortfolioSnapshot, ...],
+    compatibility: PortfolioPI3CompatibilityValidation,
+) -> tuple[PortfolioRankTrend, ...]:
+    return tuple(_build_rank_trend(snapshots, ranking_name, compatibility) for ranking_name in PortfolioSnapshotRankName)
+
+
+def _build_rank_trend(
+    snapshots: tuple[PortfolioSnapshot, ...],
+    ranking_name: PortfolioSnapshotRankName,
+    compatibility: PortfolioPI3CompatibilityValidation,
+) -> PortfolioRankTrend:
+    points = tuple(_rank_trend_point(snapshot, _top_rank(snapshot.rankings, ranking_name)) for snapshot in snapshots)
+    confidence_caps = list(compatibility.confidence_caps)
+    limitations: list[str] = []
+    if not compatibility.rank_trend_available:
+        limitations.append("Named rank trend is unavailable because ranking rows are not comparable.")
+        return _rank_trend(
+            ranking_name,
+            PortfolioTrendDirection.NOT_COMPARABLE,
+            False,
+            False,
+            False,
+            False,
+            points,
+            confidence_caps,
+            limitations,
+        )
+    if len(snapshots) < 2:
+        limitations.append("Named rank trend is unavailable because fewer than two independent snapshots were selected.")
+        return _rank_trend(
+            ranking_name,
+            PortfolioTrendDirection.INSUFFICIENT_HISTORY,
+            False,
+            False,
+            False,
+            False,
+            points,
+            confidence_caps,
+            limitations,
+        )
+    if any(point.symbol is None for point in points):
+        limitations.append("Named rank trend is unavailable because a stored rank row is missing.")
+        return _rank_trend(
+            ranking_name,
+            PortfolioTrendDirection.UNAVAILABLE,
+            False,
+            False,
+            False,
+            False,
+            points,
+            confidence_caps,
+            limitations,
+        )
+
+    material, rank_churn = _rank_end_movement(snapshots, ranking_name)
+    if rank_churn:
+        limitations.append("Rank movement is treated as churn because ranking scores were too close.")
+        direction = PortfolioTrendDirection.RANK_CHURN
+    elif not material:
+        limitations.append("Named rank movement is below materiality thresholds.")
+        direction = PortfolioTrendDirection.FLAT
+    elif len(snapshots) == 2:
+        limitations.append("Two independent snapshots support rank delta only, not trend language.")
+        direction = PortfolioTrendDirection.DELTA_ONLY
+    elif _rank_sequence_is_volatile(points):
+        limitations.append("Named rank movement is volatile because the top holder changed more than once.")
+        direction = PortfolioTrendDirection.VOLATILE
+    else:
+        direction = PortfolioTrendDirection.CHANGED
+
+    return _rank_trend(
+        ranking_name,
+        direction,
+        len(snapshots) >= 3,
+        len(snapshots) >= 2,
+        material,
+        rank_churn,
+        points,
+        confidence_caps,
+        limitations,
+    )
+
+
+def _rank_trend(
+    ranking_name: PortfolioSnapshotRankName,
+    direction: PortfolioTrendDirection,
+    trend_available: bool,
+    delta_available: bool,
+    material: bool,
+    rank_churn: bool,
+    points: tuple[PortfolioRankTrendPoint, ...],
+    confidence_caps: list[str],
+    limitations: list[str],
+) -> PortfolioRankTrend:
+    baseline = points[0] if points else None
+    current = points[-1] if points else None
+    rank_delta = None
+    score_delta = None
+    if baseline and current and baseline.rank is not None and current.rank is not None:
+        rank_delta = current.rank - baseline.rank
+    if baseline and current and baseline.score is not None and current.score is not None:
+        score_delta = current.score - baseline.score
+    return PortfolioRankTrend(
+        ranking_name=ranking_name,
+        direction=direction,
+        trend_available=trend_available and direction not in {
+            PortfolioTrendDirection.DELTA_ONLY,
+            PortfolioTrendDirection.INSUFFICIENT_HISTORY,
+            PortfolioTrendDirection.NOT_COMPARABLE,
+            PortfolioTrendDirection.RANK_CHURN,
+            PortfolioTrendDirection.UNAVAILABLE,
+        },
+        delta_available=delta_available,
+        material=material,
+        rank_churn=rank_churn,
+        baseline_symbol=baseline.symbol if baseline else None,
+        current_symbol=current.symbol if current else None,
+        baseline_rank=baseline.rank if baseline else None,
+        current_rank=current.rank if current else None,
+        rank_delta=rank_delta,
+        score_delta=_round_optional(score_delta),
+        points=points,
+        confidence_caps=tuple(_dedupe_strings(confidence_caps)),
+        limitations=tuple(_dedupe_strings(limitations)),
+    )
+
+
+def _rank_trend_point(
+    snapshot: PortfolioSnapshot,
+    ranking: PortfolioSnapshotRanking | None,
+) -> PortfolioRankTrendPoint:
+    return PortfolioRankTrendPoint(
+        snapshot_id=snapshot.snapshot_id,
+        captured_at_utc=snapshot.captured_at_utc,
+        captured_at_israel=snapshot.captured_at_israel,
+        market_date_et=snapshot.market_date_et,
+        symbol=ranking.canonical_symbol if ranking else None,
+        rank=ranking.rank if ranking else None,
+        score=ranking.score if ranking else None,
+    )
+
+
+def _top_rank(
+    rankings: tuple[PortfolioSnapshotRanking, ...],
+    ranking_name: PortfolioSnapshotRankName,
+) -> PortfolioSnapshotRanking | None:
+    candidates = [ranking for ranking in rankings if ranking.ranking_name is ranking_name]
+    if not candidates:
+        return None
+    return sorted(candidates, key=lambda ranking: (ranking.rank, ranking.canonical_symbol))[0]
+
+
+def _rank_by_symbol(
+    rankings: tuple[PortfolioSnapshotRanking, ...],
+    ranking_name: PortfolioSnapshotRankName,
+    symbol: str,
+) -> PortfolioSnapshotRanking | None:
+    for ranking in rankings:
+        if ranking.ranking_name is ranking_name and ranking.canonical_symbol == symbol:
+            return ranking
+    return None
+
+
+def _rank_end_movement(
+    snapshots: tuple[PortfolioSnapshot, ...],
+    ranking_name: PortfolioSnapshotRankName,
+) -> tuple[bool, bool]:
+    if len(snapshots) < 2:
+        return False, False
+    baseline = snapshots[0]
+    current = snapshots[-1]
+    baseline_top = _top_rank(baseline.rankings, ranking_name)
+    current_top = _top_rank(current.rankings, ranking_name)
+    if baseline_top is None or current_top is None:
+        return False, False
+    if baseline_top.canonical_symbol == current_top.canonical_symbol:
+        rank_delta = current_top.rank - baseline_top.rank
+        score_delta = current_top.score - baseline_top.score
+        return abs(rank_delta) >= 2 and abs(score_delta) >= RANK_SCORE_MATERIALITY_THRESHOLD, False
+
+    baseline_current_symbol = _rank_by_symbol(
+        baseline.rankings,
+        ranking_name,
+        current_top.canonical_symbol,
+    )
+    current_baseline_symbol = _rank_by_symbol(
+        current.rankings,
+        ranking_name,
+        baseline_top.canonical_symbol,
+    )
+    margins = []
+    if baseline_current_symbol is not None:
+        margins.append(abs(baseline_top.score - baseline_current_symbol.score))
+    if current_baseline_symbol is not None:
+        margins.append(abs(current_top.score - current_baseline_symbol.score))
+    if margins and min(margins) <= RANK_SCORE_CHURN_THRESHOLD:
+        return False, True
+    if not margins or min(margins) < RANK_SCORE_MATERIALITY_THRESHOLD:
+        return False, True
+    rank_move_material = (
+        baseline_top.rank == 1
+        or current_top.rank == 1
+        or baseline_top.rank <= 3
+        or current_top.rank <= 3
+    )
+    return rank_move_material, False
+
+
+def _rank_sequence_is_volatile(points: tuple[PortfolioRankTrendPoint, ...]) -> bool:
+    symbols = tuple(point.symbol for point in points if point.symbol is not None)
+    if len(symbols) < 3:
+        return False
+    changes = sum(1 for left, right in zip(symbols, symbols[1:], strict=False) if left != right)
+    return changes > 1 or (symbols[-1] == symbols[0] and changes > 0)
+
+
+def _sign(value: float) -> int:
+    if value > 0:
+        return 1
+    if value < 0:
+        return -1
+    return 0
+
+
+def _round_optional(value: float | None) -> float | None:
+    return None if value is None else round(value, 4)
 
 
 def _pnl_component(snapshot: PortfolioSnapshot) -> PortfolioHealthComponent:
