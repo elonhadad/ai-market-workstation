@@ -280,6 +280,7 @@ class PortfolioHistoryStore:
         return _snapshot_from_rows(snapshot_row, position_rows, ranking_rows)
 
     def _connect(self) -> sqlite3.Connection:
+        connection: sqlite3.Connection | None = None
         try:
             connection = sqlite3.connect(self.db_path)
             connection.row_factory = sqlite3.Row
@@ -291,6 +292,8 @@ class PortfolioHistoryStore:
                     f"Portfolio history database failed integrity check: {self.db_path}"
                 )
         except sqlite3.DatabaseError as exc:
+            if connection is not None:
+                connection.close()
             raise PortfolioHistoryStorageError(
                 f"Portfolio history database is unavailable or corrupt: {self.db_path}"
             ) from exc

@@ -444,7 +444,11 @@ def _weekly_market_technical_text(result: PortfolioWeeklySummaryResult) -> str:
 def _weekly_no_material_text(result: PortfolioWeeklySummaryResult) -> str:
     if result.no_material_movers:
         return "No material movers. No material improvements or deteriorations were detected."
-    return "At least one material mover was detected under configured thresholds."
+    if len(result.independent_snapshot_ids) < 2:
+        return "No material-change outcome is available because fewer than two independent snapshots were available."
+    if result.material_improvements or result.material_deteriorations or result.mixed_explanations:
+        return "At least one material mover or mixed material signal was detected under configured thresholds."
+    return "No material-change outcome is available from the selected weekly evidence."
 
 
 def _explanation_lines(
@@ -472,6 +476,8 @@ def _review_scope(result: PortfolioReviewAssistantResult) -> str:
 
 
 def _review_snapshot_context(result: PortfolioReviewAssistantResult) -> str:
+    if result.trend_result is not None:
+        return _window_snapshot_context(result.trend_result.window, result.trend_result.independent_snapshot_ids)
     if result.window is not None:
         return _window_snapshot_context(result.window, tuple(result.window.selected_snapshot_ids))
     if result.weekly_summary is not None:

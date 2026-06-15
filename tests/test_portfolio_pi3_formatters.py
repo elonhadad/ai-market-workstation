@@ -83,6 +83,60 @@ class PortfolioPI3FormatterTests(unittest.TestCase):
         self.assertIn("No material movers", output)
         self.assertIn("No material improvements or deteriorations", output)
 
+    def test_weekly_current_status_only_does_not_claim_material_mover(self) -> None:
+        summary = build_weekly_portfolio_summary(
+            (
+                _snapshot(
+                    snapshot_id=1,
+                    date="2026-06-10",
+                    technical_score=65,
+                    captured_at_utc="2026-06-10T14:00:00Z",
+                ),
+                _snapshot(
+                    snapshot_id=2,
+                    date="2026-06-10",
+                    technical_score=65,
+                    captured_at_utc="2026-06-10T14:30:00Z",
+                ),
+            ),
+            _weekly_request(),
+        )
+
+        output = format_pi3_weekly_summary_report(summary)
+
+        self.assertIn("current weekly status only", output)
+        self.assertIn("No material-change outcome is available", output)
+        self.assertNotIn("At least one material mover", output)
+
+    def test_review_snapshot_context_uses_independent_snapshot_ids(self) -> None:
+        snapshots = (
+            _snapshot(
+                snapshot_id=1,
+                date="2026-06-10",
+                technical_score=65,
+                captured_at_utc="2026-06-10T14:00:00Z",
+            ),
+            _snapshot(
+                snapshot_id=2,
+                date="2026-06-10",
+                technical_score=65,
+                captured_at_utc="2026-06-10T14:30:00Z",
+            ),
+        )
+        result = build_review_assistant(
+            snapshots,
+            _weekly_request(),
+            workflow=PortfolioReviewWorkflow.WEEKLY_SUMMARY,
+        )
+
+        output = format_pi3_review_assistant_report(result)
+
+        self.assertIn("1 independent", output)
+        self.assertIn("snapshot 1; market date 2026-06-10", output)
+        self.assertIn("excluded", output)
+        self.assertIn("snapshot 2; market date 2026-06-10", output)
+        self.assertIn("independent", output)
+
     def test_coverage_driven_movement_is_labeled_correctly(self) -> None:
         result = compute_portfolio_trends(
             _window(
@@ -199,10 +253,12 @@ def _snapshot(
     confidence_score: int = 70,
     data_quality_score: float = 0.0,
     freshness: Freshness = Freshness.REALTIME,
+    captured_at_utc: str | None = None,
 ) -> PortfolioSnapshot:
     snapshot = make_pi3_snapshot(
         snapshot_id=snapshot_id,
         market_date_et=date,
+        captured_at_utc=captured_at_utc,
         broker_pnl=pnl,
         support_distance_pct=support_distance,
         technical_score=technical_score,
