@@ -1005,6 +1005,107 @@ class PortfolioChangeExplanationResult:
     limitations: tuple[str, ...] = field(default_factory=tuple)
 
 
+class PortfolioWeeklySummaryMode(str, Enum):
+    UNAVAILABLE = "unavailable"
+    CURRENT_STATUS_ONLY = "current_status_only"
+    START_TO_END = "start_to_end"
+    TREND = "trend"
+
+
+class PortfolioReviewWorkflow(str, Enum):
+    WEEKLY_SUMMARY = "weekly_summary"
+    LAST_REVIEW = "last_review"
+    LATEST_STATUS = "latest_status"
+
+
+class PortfolioReviewSignalKind(str, Enum):
+    CURRENT_STATUS = "current_status"
+    ONE_TIME = "one_time"
+    RECURRING = "recurring"
+    PERSISTENT = "persistent"
+    MIXED = "mixed"
+    DATA_QUALITY = "data_quality"
+
+
+@dataclass(frozen=True)
+class PortfolioReviewQueueItem:
+    subject: str
+    subject_type: str
+    risk_review_priority: int
+    review_reason: str
+    signal_kind: PortfolioReviewSignalKind
+    evidence_snapshot_ids: tuple[int | None, ...]
+    current_rank_or_metric: str
+    trend_direction: PortfolioTrendDirection
+    confidence: int
+    suggested_review_question: str
+    recurring_signal: bool = False
+    limitations: tuple[str, ...] = field(default_factory=tuple)
+    confidence_caps: tuple[str, ...] = field(default_factory=tuple)
+
+
+@dataclass(frozen=True)
+class PortfolioWeeklySummaryResult:
+    request: PortfolioPI3Request
+    window: PortfolioTrendWindowSelection
+    compatibility: PortfolioPI3CompatibilityValidation
+    result_available: bool
+    week_label: str
+    week_start_market_date_et: str | None
+    week_end_market_date_et: str | None
+    week_to_date: bool
+    completed_week: bool
+    summary_mode: PortfolioWeeklySummaryMode
+    snapshot_ids: tuple[int | None, ...]
+    independent_snapshot_ids: tuple[int | None, ...]
+    expected_market_dates_et: tuple[str, ...] = field(default_factory=tuple)
+    captured_market_dates_et: tuple[str, ...] = field(default_factory=tuple)
+    no_capture_market_dates_et: tuple[str, ...] = field(default_factory=tuple)
+    current_health_score: PortfolioHealthScore | None = None
+    health_direction: PortfolioTrendDirection = PortfolioTrendDirection.UNAVAILABLE
+    trend_result: PortfolioTrendResult | None = None
+    recurring_risk_result: PortfolioRecurringRiskResult | None = None
+    change_explanations: tuple[PortfolioChangeExplanationResult, ...] = field(default_factory=tuple)
+    top_recurring_risks: tuple[PortfolioRecurringRisk, ...] = field(default_factory=tuple)
+    material_improvements: tuple[PortfolioChangeExplanationResult, ...] = field(default_factory=tuple)
+    material_deteriorations: tuple[PortfolioChangeExplanationResult, ...] = field(default_factory=tuple)
+    mixed_explanations: tuple[PortfolioChangeExplanationResult, ...] = field(default_factory=tuple)
+    rank_movements: tuple[PortfolioRankTrend, ...] = field(default_factory=tuple)
+    review_queue: tuple[PortfolioReviewQueueItem, ...] = field(default_factory=tuple)
+    weekly_trend_available: bool = False
+    low_confidence: bool = False
+    no_material_movers: bool = False
+    confidence: int = 0
+    confidence_caps: tuple[str, ...] = field(default_factory=tuple)
+    limitations: tuple[str, ...] = field(default_factory=tuple)
+    advisory_note: str = "Risk-review context only; not an order or recommendation."
+
+
+@dataclass(frozen=True)
+class PortfolioReviewAssistantResult:
+    request: PortfolioPI3Request
+    workflow: PortfolioReviewWorkflow
+    result_available: bool
+    review_available: bool
+    review_scope: str
+    queue_priority_basis: str = "risk_review"
+    review_queue: tuple[PortfolioReviewQueueItem, ...] = field(default_factory=tuple)
+    weekly_summary: PortfolioWeeklySummaryResult | None = None
+    window: PortfolioTrendWindowSelection | None = None
+    trend_result: PortfolioTrendResult | None = None
+    recurring_risk_result: PortfolioRecurringRiskResult | None = None
+    change_explanations: tuple[PortfolioChangeExplanationResult, ...] = field(default_factory=tuple)
+    baseline_review_snapshot_id: int | None = None
+    current_snapshot_id: int | None = None
+    requires_review_snapshot: bool = False
+    fresh_snapshot_suggested: bool = False
+    snapshot_capture_attempted: bool = False
+    confidence: int = 0
+    confidence_caps: tuple[str, ...] = field(default_factory=tuple)
+    limitations: tuple[str, ...] = field(default_factory=tuple)
+    advisory_note: str = "Risk-review context only; not an order or recommendation."
+
+
 @dataclass(frozen=True)
 class PortfolioPI3Result:
     request: PortfolioPI3Request

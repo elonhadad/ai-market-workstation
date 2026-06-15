@@ -4,8 +4,9 @@ Phase 1 defines request/result contracts, deterministic trend-window selection,
 and compatibility validation. Phase 2 adds deterministic portfolio health
 scoring and health movement classification. Phase 3 adds conservative stored
 snapshot trend detection. Phase 4 adds recurring-risk detection. Phase 5 adds
-stored-evidence change explanations. This module intentionally does not
-calculate weekly summaries, review workflows, or formatted responses.
+stored-evidence change explanations. Phase 6 adds structured weekly summaries
+and review queues. This module intentionally does not add CLI, MCP, routing, or
+formatted responses.
 """
 
 from __future__ import annotations
@@ -31,6 +32,10 @@ from ai_market_workstation.models import (
     PortfolioPI3VersionMetadata,
     PortfolioRankTrend,
     PortfolioRankTrendPoint,
+    PortfolioReviewAssistantResult,
+    PortfolioReviewQueueItem,
+    PortfolioReviewSignalKind,
+    PortfolioReviewWorkflow,
     PortfolioRecurringRisk,
     PortfolioRecurringRiskResult,
     PortfolioRecurringRiskStatus,
@@ -42,7 +47,11 @@ from ai_market_workstation.models import (
     PortfolioTrendPoint,
     PortfolioTrendResult,
     PortfolioTrendWindowPolicy,
+    PortfolioTrendWindowRequest,
     PortfolioTrendWindowSelection,
+    PortfolioWeeklySummaryMode,
+    PortfolioWeeklySummaryResult,
+    SnapshotKind,
 )
 
 PORTFOLIO_PI3_VERSION = "pi-3"
@@ -568,6 +577,180 @@ def explain_portfolio_change(
     )
 
 
+def build_weekly_portfolio_summary(
+    snapshots: Iterable[PortfolioSnapshot],
+    request: PortfolioPI3Request,
+) -> PortfolioWeeklySummaryResult:
+    """Build a structured weekly summary from stored snapshots only."""
+
+    _ensure_weekly_policy(request.window.policy)
+    window = select_trend_window(snapshots, request)
+    selected_snapshots = _sort_snapshots(window.snapshots)
+    validation = validate_pi3_snapshot_compatibility(
+        selected_snapshots,
+        portfolio_scope_id=window.portfolio_scope_id,
+    )
+    trend_result = compute_portfolio_trends(window, compatibility=validation)
+    recurring_result = compute_recurring_risks(window, compatibility=validation)
+    independent_snapshots = _independent_snapshots_for_result(trend_result)
+    independent_count = trend_result.independent_snapshot_count
+    confidence_caps = [
+        *validation.confidence_caps,
+        *trend_result.confidence_caps,
+        *recurring_result.confidence_caps,
+    ]
+    limitations = [
+        *window.limitations,
+        *validation.limitations,
+        *trend_result.limitations,
+        *recurring_result.limitations,
+    ]
+
+    expected_dates = _expected_week_market_dates(window)
+    captured_dates = _captured_market_dates(selected_snapshots)
+    no_capture_dates = tuple(market_date for market_date in expected_dates if market_date not in captured_dates)
+    if window.request.policy is PortfolioTrendWindowPolicy.WEEK_TO_DATE:
+        limitations.append("This weekly summary is week-to-date, not a completed week.")
+    if no_capture_dates:
+        confidence_caps.append("missing_weekly_captures:70")
+        limitations.append(
+            "No stored snapshot was selected for U.S. market dates: "
+            f"{', '.join(no_capture_dates)}; these may be no-capture days or U.S. market holidays."
+        )
+
+    current_health_score = score_portfolio_health(independent_snapshots[-1]) if independent_snapshots else None
+    summary_mode = _weekly_summary_mode(independent_count)
+    weekly_trend_available = validation.comparable and independent_count >= 3
+    low_confidence = independent_count == 2
+    if independent_count == 0:
+        limitations.append("Weekly summary is unavailable because no stored snapshots were selected.")
+        confidence_caps.append("weekly_no_snapshots:0")
+    elif independent_count == 1:
+        confidence_caps.append("weekly_status_only:50")
+        limitations.append(
+            "One independent snapshot supports current weekly status only; weekly trend and recurrence are unavailable."
+        )
+    elif independent_count == 2:
+        confidence_caps.append("weekly_two_snapshots:60")
+        limitations.append("Two independent snapshots support a low-confidence start-to-end weekly summary only.")
+
+    change_explanations = _weekly_change_explanations(window, trend_result, validation)
+    material_improvements = tuple(
+        explanation
+        for explanation in change_explanations
+        if explanation.direction is PortfolioChangeExplanationDirection.IMPROVEMENT
+    )
+    material_deteriorations = tuple(
+        explanation
+        for explanation in change_explanations
+        if explanation.direction is PortfolioChangeExplanationDirection.DETERIORATION
+    )
+    mixed_explanations = tuple(
+        explanation
+        for explanation in change_explanations
+        if explanation.direction is PortfolioChangeExplanationDirection.MIXED
+    )
+    no_material_movers = independent_count >= 2 and not material_improvements and not material_deteriorations
+    if no_material_movers:
+        limitations.append("No material improvements or deteriorations were detected under configured materiality rules.")
+
+    top_recurring_risks = _top_weekly_recurring_risks(recurring_result)
+    rank_movements = tuple(
+        rank
+        for rank in trend_result.rank_trends
+        if rank.material and not rank.rank_churn and rank.direction not in {
+            PortfolioTrendDirection.FLAT,
+            PortfolioTrendDirection.UNAVAILABLE,
+            PortfolioTrendDirection.NOT_COMPARABLE,
+        }
+    )
+    review_queue = _build_review_queue(
+        latest_snapshot=independent_snapshots[-1] if independent_snapshots else None,
+        trend_result=trend_result,
+        recurring_result=recurring_result,
+        explanations=change_explanations,
+        include_current_status=True,
+    )
+    confidence = _confidence_score_for_snapshots(independent_snapshots, confidence_caps)
+    return PortfolioWeeklySummaryResult(
+        request=request,
+        window=window,
+        compatibility=validation,
+        result_available=independent_count > 0 and validation.comparable,
+        week_label=_week_label(window),
+        week_start_market_date_et=window.start_market_date_et,
+        week_end_market_date_et=window.end_market_date_et,
+        week_to_date=window.request.policy is PortfolioTrendWindowPolicy.WEEK_TO_DATE,
+        completed_week=window.request.policy is PortfolioTrendWindowPolicy.LAST_COMPLETED_WEEK,
+        summary_mode=summary_mode,
+        snapshot_ids=trend_result.snapshot_ids,
+        independent_snapshot_ids=trend_result.independent_snapshot_ids,
+        expected_market_dates_et=expected_dates,
+        captured_market_dates_et=captured_dates,
+        no_capture_market_dates_et=no_capture_dates,
+        current_health_score=current_health_score,
+        health_direction=(
+            trend_result.health_trend.direction
+            if trend_result.health_trend is not None
+            else PortfolioTrendDirection.UNAVAILABLE
+        ),
+        trend_result=trend_result,
+        recurring_risk_result=recurring_result,
+        change_explanations=change_explanations,
+        top_recurring_risks=top_recurring_risks,
+        material_improvements=material_improvements,
+        material_deteriorations=material_deteriorations,
+        mixed_explanations=mixed_explanations,
+        rank_movements=rank_movements,
+        review_queue=review_queue,
+        weekly_trend_available=weekly_trend_available,
+        low_confidence=low_confidence,
+        no_material_movers=no_material_movers,
+        confidence=confidence,
+        confidence_caps=tuple(_dedupe_strings(confidence_caps)),
+        limitations=tuple(_dedupe_strings(limitations)),
+    )
+
+
+def build_review_assistant(
+    snapshots: Iterable[PortfolioSnapshot],
+    request: PortfolioPI3Request,
+    *,
+    workflow: PortfolioReviewWorkflow = PortfolioReviewWorkflow.WEEKLY_SUMMARY,
+) -> PortfolioReviewAssistantResult:
+    """Build a structured risk-review queue from stored PI-3 evidence."""
+
+    workflow = PortfolioReviewWorkflow(workflow)
+    if workflow is PortfolioReviewWorkflow.WEEKLY_SUMMARY:
+        weekly_summary = build_weekly_portfolio_summary(snapshots, request)
+        return PortfolioReviewAssistantResult(
+            request=request,
+            workflow=workflow,
+            result_available=weekly_summary.result_available,
+            review_available=bool(weekly_summary.review_queue),
+            review_scope=weekly_summary.week_label,
+            review_queue=weekly_summary.review_queue,
+            weekly_summary=weekly_summary,
+            window=weekly_summary.window,
+            trend_result=weekly_summary.trend_result,
+            recurring_risk_result=weekly_summary.recurring_risk_result,
+            change_explanations=weekly_summary.change_explanations,
+            current_snapshot_id=(
+                weekly_summary.independent_snapshot_ids[-1]
+                if weekly_summary.independent_snapshot_ids
+                else None
+            ),
+            fresh_snapshot_suggested=not weekly_summary.snapshot_ids,
+            snapshot_capture_attempted=False,
+            confidence=weekly_summary.confidence,
+            confidence_caps=weekly_summary.confidence_caps,
+            limitations=weekly_summary.limitations,
+        )
+    if workflow is PortfolioReviewWorkflow.LAST_REVIEW:
+        return _build_last_review_assistant(snapshots, request, workflow)
+    return _build_latest_status_review(snapshots, request, workflow)
+
+
 def select_trend_window(
     snapshots: Iterable[PortfolioSnapshot],
     request: PortfolioPI3Request,
@@ -692,6 +875,449 @@ def validate_pi3_snapshot_compatibility(
         blocking_reasons=tuple(blocking_reasons),
         limitations=tuple(limitations),
     )
+
+
+def _ensure_weekly_policy(policy: PortfolioTrendWindowPolicy) -> None:
+    if policy not in {
+        PortfolioTrendWindowPolicy.WEEK_TO_DATE,
+        PortfolioTrendWindowPolicy.LAST_COMPLETED_WEEK,
+    }:
+        raise PortfolioPI3WindowSelectionError(
+            "PI-3 weekly summaries require week-to-date or last-completed-week windows."
+        )
+
+
+def _weekly_summary_mode(independent_count: int) -> PortfolioWeeklySummaryMode:
+    if independent_count <= 0:
+        return PortfolioWeeklySummaryMode.UNAVAILABLE
+    if independent_count == 1:
+        return PortfolioWeeklySummaryMode.CURRENT_STATUS_ONLY
+    if independent_count == 2:
+        return PortfolioWeeklySummaryMode.START_TO_END
+    return PortfolioWeeklySummaryMode.TREND
+
+
+def _week_label(window: PortfolioTrendWindowSelection) -> str:
+    start = window.start_market_date_et or "unavailable"
+    end = window.end_market_date_et or "unavailable"
+    if window.request.policy is PortfolioTrendWindowPolicy.WEEK_TO_DATE:
+        return f"{start} to {end} week-to-date"
+    if window.request.policy is PortfolioTrendWindowPolicy.LAST_COMPLETED_WEEK:
+        return f"{start} to {end} last completed week"
+    return f"{start} to {end}"
+
+
+def _expected_week_market_dates(window: PortfolioTrendWindowSelection) -> tuple[str, ...]:
+    if window.start_market_date_et is None or window.end_market_date_et is None:
+        return ()
+    start = _parse_market_date(window.start_market_date_et)
+    end = _parse_market_date(window.end_market_date_et)
+    dates = []
+    current = start
+    while current <= end:
+        if current.weekday() < 5:
+            dates.append(current.isoformat())
+        current += timedelta(days=1)
+    return tuple(dates)
+
+
+def _captured_market_dates(snapshots: tuple[PortfolioSnapshot, ...]) -> tuple[str, ...]:
+    return tuple(sorted({snapshot.market_date_et for snapshot in snapshots}))
+
+
+def _weekly_change_explanations(
+    window: PortfolioTrendWindowSelection,
+    trend_result: PortfolioTrendResult,
+    compatibility: PortfolioPI3CompatibilityValidation,
+) -> tuple[PortfolioChangeExplanationResult, ...]:
+    independent_snapshots = _independent_snapshots_for_result(trend_result)
+    if len(independent_snapshots) < 2 or not compatibility.comparable:
+        return ()
+    subjects = ("portfolio", *_common_position_symbols(independent_snapshots))
+    return tuple(
+        explain_portfolio_change(window, subject=subject, compatibility=compatibility)
+        for subject in subjects
+    )
+
+
+def _top_weekly_recurring_risks(
+    recurring_result: PortfolioRecurringRiskResult,
+) -> tuple[PortfolioRecurringRisk, ...]:
+    active_statuses = {
+        PortfolioRecurringRiskStatus.PERSISTENT,
+        PortfolioRecurringRiskStatus.NEWLY_RECURRING,
+        PortfolioRecurringRiskStatus.RECURRING,
+    }
+    risks = tuple(
+        risk
+        for risk in recurring_result.risks
+        if risk.status in active_statuses and risk.active
+    )
+    return tuple(sorted(risks, key=_recurring_risk_sort_key)[:5])
+
+
+def _recurring_risk_sort_key(risk: PortfolioRecurringRisk) -> tuple[int, int, str, str]:
+    status_priority = {
+        PortfolioRecurringRiskStatus.PERSISTENT: 0,
+        PortfolioRecurringRiskStatus.NEWLY_RECURRING: 1,
+        PortfolioRecurringRiskStatus.RECURRING: 2,
+    }.get(risk.status, 9)
+    return (status_priority, -risk.occurrence_count, risk.symbol, risk.lens)
+
+
+def _build_review_queue(
+    *,
+    latest_snapshot: PortfolioSnapshot | None,
+    trend_result: PortfolioTrendResult,
+    recurring_result: PortfolioRecurringRiskResult,
+    explanations: tuple[PortfolioChangeExplanationResult, ...],
+    include_current_status: bool,
+) -> tuple[PortfolioReviewQueueItem, ...]:
+    items: list[PortfolioReviewQueueItem] = []
+    for risk in _top_weekly_recurring_risks(recurring_result):
+        items.append(_recurring_risk_review_item(risk, trend_result))
+    for explanation in explanations:
+        item = _change_explanation_review_item(explanation)
+        if item is not None:
+            items.append(item)
+    if include_current_status and latest_snapshot is not None:
+        items.extend(_current_rank_review_items(latest_snapshot))
+    return tuple(sorted(_dedupe_review_items(items), key=lambda item: (item.risk_review_priority, item.subject, item.review_reason)))
+
+
+def _recurring_risk_review_item(
+    risk: PortfolioRecurringRisk,
+    trend_result: PortfolioTrendResult,
+) -> PortfolioReviewQueueItem:
+    signal_kind = PortfolioReviewSignalKind.RECURRING
+    priority = 30
+    if risk.status is PortfolioRecurringRiskStatus.PERSISTENT:
+        signal_kind = PortfolioReviewSignalKind.PERSISTENT
+        priority = 10
+    elif risk.status is PortfolioRecurringRiskStatus.NEWLY_RECURRING:
+        priority = 20
+    if risk.data_quality_driven:
+        signal_kind = PortfolioReviewSignalKind.DATA_QUALITY
+        priority = max(priority, 60)
+    return PortfolioReviewQueueItem(
+        subject=risk.symbol,
+        subject_type="symbol",
+        risk_review_priority=priority,
+        review_reason=f"{risk.lens} {risk.status.value}",
+        signal_kind=signal_kind,
+        evidence_snapshot_ids=risk.observed_snapshot_ids,
+        current_rank_or_metric=risk.lens,
+        trend_direction=_risk_trend_direction(risk, trend_result),
+        confidence=risk.confidence,
+        suggested_review_question=(
+            f"Is the repeated {risk.lens.replace('_', '-')} evidence still present "
+            f"for {risk.symbol} in the latest stored snapshot?"
+        ),
+        recurring_signal=True,
+        limitations=risk.limitations or ("Recurring-risk evidence should be reviewed against the latest stored snapshot.",),
+        confidence_caps=risk.confidence_caps,
+    )
+
+
+def _change_explanation_review_item(
+    explanation: PortfolioChangeExplanationResult,
+) -> PortfolioReviewQueueItem | None:
+    if explanation.direction is PortfolioChangeExplanationDirection.NO_MATERIAL_CHANGE:
+        return None
+    if explanation.direction is PortfolioChangeExplanationDirection.UNAVAILABLE:
+        return None
+    if explanation.direction is PortfolioChangeExplanationDirection.IMPROVEMENT:
+        return None
+    if explanation.direction is PortfolioChangeExplanationDirection.DETERIORATION:
+        signal_kind = PortfolioReviewSignalKind.ONE_TIME
+        priority = 40
+        reason = "material deterioration"
+        question = f"Which stored metrics support the deterioration evidence for {explanation.subject}?"
+        trend_direction = PortfolioTrendDirection.DETERIORATING
+    elif explanation.direction is PortfolioChangeExplanationDirection.MIXED:
+        signal_kind = PortfolioReviewSignalKind.MIXED
+        priority = 50
+        reason = "mixed stored evidence"
+        question = f"Which stored metrics conflict for {explanation.subject}?"
+        trend_direction = PortfolioTrendDirection.MIXED
+    else:
+        signal_kind = PortfolioReviewSignalKind.DATA_QUALITY
+        priority = 60
+        reason = "coverage-driven evidence"
+        question = f"Is the data-quality change separate from market evidence for {explanation.subject}?"
+        trend_direction = PortfolioTrendDirection.COVERAGE_DRIVEN
+    current_metric = ", ".join(metric.metric_name for metric in explanation.material_metrics) or explanation.explanation_scope.value
+    return PortfolioReviewQueueItem(
+        subject=explanation.subject,
+        subject_type="portfolio" if explanation.subject == "portfolio" else "symbol",
+        risk_review_priority=priority,
+        review_reason=reason,
+        signal_kind=signal_kind,
+        evidence_snapshot_ids=explanation.independent_snapshot_ids,
+        current_rank_or_metric=current_metric,
+        trend_direction=trend_direction,
+        confidence=explanation.confidence,
+        suggested_review_question=question,
+        recurring_signal=False,
+        limitations=explanation.limitations or ("Stored change explanation should be reviewed with its metric evidence.",),
+        confidence_caps=explanation.confidence_caps,
+    )
+
+
+def _current_rank_review_items(snapshot: PortfolioSnapshot) -> tuple[PortfolioReviewQueueItem, ...]:
+    items = []
+    for ranking_name in sorted(_RISK_RANK_NAMES, key=lambda item: item.value):
+        ranking = _top_rank(snapshot.rankings, ranking_name)
+        if ranking is None:
+            continue
+        items.append(
+            PortfolioReviewQueueItem(
+                subject=ranking.canonical_symbol,
+                subject_type="symbol",
+                risk_review_priority=70,
+                review_reason=f"current {ranking_name.value} rank",
+                signal_kind=PortfolioReviewSignalKind.CURRENT_STATUS,
+                evidence_snapshot_ids=(snapshot.snapshot_id,),
+                current_rank_or_metric=f"{ranking_name.value} rank={ranking.rank} score={ranking.score:.4f}",
+                trend_direction=PortfolioTrendDirection.UNAVAILABLE,
+                confidence=snapshot.portfolio_confidence,
+                suggested_review_question=(
+                    f"What evidence keeps {ranking.canonical_symbol} in {ranking_name.value} "
+                    "in the latest stored snapshot?"
+                ),
+                recurring_signal=False,
+                limitations=("Current weekly status item; no trend or recurrence is implied.",),
+                confidence_caps=(),
+            )
+        )
+    return tuple(items)
+
+
+def _dedupe_review_items(items: Iterable[PortfolioReviewQueueItem]) -> tuple[PortfolioReviewQueueItem, ...]:
+    by_key: dict[tuple[str, str, str], PortfolioReviewQueueItem] = {}
+    for item in items:
+        key = (item.subject, item.review_reason, item.current_rank_or_metric)
+        current = by_key.get(key)
+        if current is None or item.risk_review_priority < current.risk_review_priority:
+            by_key[key] = item
+    return tuple(by_key.values())
+
+
+def _risk_trend_direction(
+    risk: PortfolioRecurringRisk,
+    trend_result: PortfolioTrendResult,
+) -> PortfolioTrendDirection:
+    metric_name = {
+        "negative_pnl_drag": "broker_pnl",
+        "support_pressure": "support_distance",
+        "technical_weakness": "technical_score",
+        "confidence_weakness": "confidence_score",
+        "data_quality_recurrence": "data_quality_score",
+        "biggest_damage": "broker_pnl",
+        "closest_to_support": "support_distance",
+        "weakest_technical": "technical_score",
+        "attention_first": "attention_score",
+        "largest_exposure": "market_value",
+    }.get(risk.lens)
+    if metric_name is not None:
+        for trend in trend_result.metric_trends:
+            if trend.subject == risk.symbol and trend.metric_name == metric_name:
+                return trend.direction
+    ranking_name = _RANK_RECURRENCE_LENSES.get(risk.lens)
+    if ranking_name is not None:
+        for rank_trend in trend_result.rank_trends:
+            if rank_trend.ranking_name is ranking_name:
+                return rank_trend.direction
+    return PortfolioTrendDirection.UNAVAILABLE
+
+
+def _build_last_review_assistant(
+    snapshots: Iterable[PortfolioSnapshot],
+    request: PortfolioPI3Request,
+    workflow: PortfolioReviewWorkflow,
+) -> PortfolioReviewAssistantResult:
+    scoped_snapshots = _scoped_snapshots(snapshots, request.portfolio_scope_id)
+    current_snapshot = _requested_or_latest_snapshot(scoped_snapshots, request.current_snapshot_id)
+    if current_snapshot is None:
+        return PortfolioReviewAssistantResult(
+            request=request,
+            workflow=workflow,
+            result_available=False,
+            review_available=False,
+            review_scope="last_review",
+            fresh_snapshot_suggested=True,
+            snapshot_capture_attempted=False,
+            limitations=("No stored snapshot is available for the requested review workflow.",),
+        )
+    review_snapshot = _latest_review_snapshot(scoped_snapshots, current_snapshot)
+    if review_snapshot is None:
+        return PortfolioReviewAssistantResult(
+            request=request,
+            workflow=workflow,
+            result_available=False,
+            review_available=False,
+            review_scope="last_review",
+            current_snapshot_id=current_snapshot.snapshot_id,
+            requires_review_snapshot=True,
+            snapshot_capture_attempted=False,
+            limitations=("Last-review workflow requires an explicit stored review snapshot.",),
+        )
+
+    review_request = PortfolioPI3Request(
+        portfolio_scope_id=request.portfolio_scope_id,
+        question=request.question,
+        kind=request.kind,
+        window=PortfolioTrendWindowRequest(
+            policy=PortfolioTrendWindowPolicy.CUSTOM_MARKET_DATE_RANGE,
+            start_market_date_et=review_snapshot.market_date_et,
+            end_market_date_et=current_snapshot.market_date_et,
+            include_intraday_duplicates=request.window.include_intraday_duplicates,
+        ),
+        current_snapshot_id=current_snapshot.snapshot_id,
+    )
+    window = select_trend_window(scoped_snapshots, review_request)
+    validation = validate_pi3_snapshot_compatibility(window.snapshots, portfolio_scope_id=window.portfolio_scope_id)
+    trend_result = compute_portfolio_trends(window, compatibility=validation)
+    recurring_result = compute_recurring_risks(window, compatibility=validation)
+    explanations = _weekly_change_explanations(window, trend_result, validation)
+    independent_snapshots = _independent_snapshots_for_result(trend_result)
+    confidence_caps = [
+        *validation.confidence_caps,
+        *trend_result.confidence_caps,
+        *recurring_result.confidence_caps,
+    ]
+    limitations = [
+        *window.limitations,
+        *validation.limitations,
+        *trend_result.limitations,
+        *recurring_result.limitations,
+    ]
+    if trend_result.independent_snapshot_count < 2:
+        confidence_caps.append("last_review_insufficient_history:50")
+        limitations.append("Last-review workflow has fewer than two independent comparable snapshots.")
+    review_queue = _build_review_queue(
+        latest_snapshot=independent_snapshots[-1] if independent_snapshots else current_snapshot,
+        trend_result=trend_result,
+        recurring_result=recurring_result,
+        explanations=explanations,
+        include_current_status=True,
+    )
+    return PortfolioReviewAssistantResult(
+        request=request,
+        workflow=workflow,
+        result_available=validation.comparable and bool(independent_snapshots),
+        review_available=bool(review_queue),
+        review_scope="last_review",
+        review_queue=review_queue,
+        window=window,
+        trend_result=trend_result,
+        recurring_risk_result=recurring_result,
+        change_explanations=explanations,
+        baseline_review_snapshot_id=review_snapshot.snapshot_id,
+        current_snapshot_id=current_snapshot.snapshot_id,
+        snapshot_capture_attempted=False,
+        confidence=_confidence_score_for_snapshots(independent_snapshots, confidence_caps),
+        confidence_caps=tuple(_dedupe_strings(confidence_caps)),
+        limitations=tuple(_dedupe_strings(limitations)),
+    )
+
+
+def _build_latest_status_review(
+    snapshots: Iterable[PortfolioSnapshot],
+    request: PortfolioPI3Request,
+    workflow: PortfolioReviewWorkflow,
+) -> PortfolioReviewAssistantResult:
+    scoped_snapshots = _scoped_snapshots(snapshots, request.portfolio_scope_id)
+    current_snapshot = _requested_or_latest_snapshot(scoped_snapshots, request.current_snapshot_id)
+    if current_snapshot is None:
+        return PortfolioReviewAssistantResult(
+            request=request,
+            workflow=workflow,
+            result_available=False,
+            review_available=False,
+            review_scope="latest_status",
+            fresh_snapshot_suggested=True,
+            snapshot_capture_attempted=False,
+            limitations=("No stored snapshot is available for latest-status review.",),
+        )
+    trend_window = PortfolioTrendWindowSelection(
+        request=request.window,
+        portfolio_scope_id=request.portfolio_scope_id,
+        policy_version=PORTFOLIO_TREND_WINDOW_POLICY_VERSION,
+        anchor_market_date_et=current_snapshot.market_date_et,
+        start_market_date_et=current_snapshot.market_date_et,
+        end_market_date_et=current_snapshot.market_date_et,
+        snapshots=(current_snapshot,),
+        selected_snapshot_ids=(current_snapshot.snapshot_id,),
+    )
+    validation = validate_pi3_snapshot_compatibility((current_snapshot,), portfolio_scope_id=request.portfolio_scope_id)
+    trend_result = compute_portfolio_trends(trend_window, compatibility=validation)
+    recurring_result = compute_recurring_risks(trend_window, compatibility=validation)
+    review_queue = _build_review_queue(
+        latest_snapshot=current_snapshot,
+        trend_result=trend_result,
+        recurring_result=recurring_result,
+        explanations=(),
+        include_current_status=True,
+    )
+    return PortfolioReviewAssistantResult(
+        request=request,
+        workflow=workflow,
+        result_available=True,
+        review_available=bool(review_queue),
+        review_scope="latest_status",
+        review_queue=review_queue,
+        window=trend_window,
+        trend_result=trend_result,
+        recurring_risk_result=recurring_result,
+        current_snapshot_id=current_snapshot.snapshot_id,
+        snapshot_capture_attempted=False,
+        confidence=_confidence_score_for_snapshots((current_snapshot,), ()),
+        limitations=("Latest-status review uses one stored snapshot; trend and recurrence are unavailable.",),
+    )
+
+
+def _scoped_snapshots(
+    snapshots: Iterable[PortfolioSnapshot],
+    portfolio_scope_id: str,
+) -> tuple[PortfolioSnapshot, ...]:
+    return tuple(
+        snapshot
+        for snapshot in _sort_snapshots(tuple(snapshots))
+        if snapshot.scope.portfolio_scope_id == portfolio_scope_id
+    )
+
+
+def _requested_or_latest_snapshot(
+    snapshots: tuple[PortfolioSnapshot, ...],
+    current_snapshot_id: int | None,
+) -> PortfolioSnapshot | None:
+    if not snapshots:
+        return None
+    if current_snapshot_id is None:
+        return snapshots[-1]
+    for snapshot in snapshots:
+        if snapshot.snapshot_id == current_snapshot_id:
+            return snapshot
+    return None
+
+
+def _latest_review_snapshot(
+    snapshots: tuple[PortfolioSnapshot, ...],
+    current_snapshot: PortfolioSnapshot,
+) -> PortfolioSnapshot | None:
+    current_timestamp = _parse_snapshot_timestamp(current_snapshot.captured_at_utc)
+    candidates = []
+    for snapshot in snapshots:
+        if snapshot.snapshot_kind is not SnapshotKind.REVIEW:
+            continue
+        snapshot_timestamp = _parse_snapshot_timestamp(snapshot.captured_at_utc)
+        if current_timestamp is None or snapshot_timestamp is None:
+            if snapshot.market_date_et <= current_snapshot.market_date_et:
+                candidates.append(snapshot)
+        elif snapshot_timestamp <= current_timestamp:
+            candidates.append(snapshot)
+    return candidates[-1] if candidates else None
 
 
 def _resolve_anchor_market_date(
