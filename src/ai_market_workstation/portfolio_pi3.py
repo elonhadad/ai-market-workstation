@@ -3,9 +3,9 @@
 Phase 1 defines request/result contracts, deterministic trend-window selection,
 and compatibility validation. Phase 2 adds deterministic portfolio health
 scoring and health movement classification. Phase 3 adds conservative stored
-snapshot trend detection. Phase 4 adds recurring-risk detection. This module
-intentionally does not calculate weekly summaries, review workflows, or
-formatted responses.
+snapshot trend detection. Phase 4 adds recurring-risk detection. Phase 5 adds
+stored-evidence change explanations. This module intentionally does not
+calculate weekly summaries, review workflows, or formatted responses.
 """
 
 from __future__ import annotations
@@ -16,6 +16,10 @@ from typing import Iterable
 
 from ai_market_workstation.models import (
     Freshness,
+    PortfolioChangeExplanationDirection,
+    PortfolioChangeExplanationResult,
+    PortfolioChangeExplanationScope,
+    PortfolioChangeMetricEvidence,
     PortfolioHealthComponent,
     PortfolioHealthComponentDelta,
     PortfolioHealthMovement,
@@ -101,6 +105,14 @@ _NON_RANK_RECURRENCE_LENSES = (
     "confidence_weakness",
     "data_quality_recurrence",
 )
+_EXPLANATION_COVERAGE_METRICS = {"confidence_score", "data_quality_score"}
+_RISK_RANK_NAMES = {
+    PortfolioSnapshotRankName.ATTENTION_FIRST,
+    PortfolioSnapshotRankName.BIGGEST_DAMAGE,
+    PortfolioSnapshotRankName.CLOSEST_TO_SUPPORT,
+    PortfolioSnapshotRankName.WEAKEST_TECHNICAL,
+    PortfolioSnapshotRankName.LARGEST_EXPOSURE,
+}
 
 
 class PortfolioPI3WindowSelectionError(ValueError):
@@ -470,6 +482,89 @@ def compute_recurring_risks(
         confidence=confidence,
         confidence_caps=tuple(_dedupe_strings(confidence_caps)),
         limitations=tuple(_dedupe_strings(limitations)),
+    )
+
+
+def explain_portfolio_change(
+    window: PortfolioTrendWindowSelection,
+    *,
+    subject: str = "portfolio",
+    compatibility: PortfolioPI3CompatibilityValidation | None = None,
+) -> PortfolioChangeExplanationResult:
+    """Build an evidence-chain explanation from stored PI-3 trend and recurrence outputs."""
+
+    validation = compatibility or validate_pi3_snapshot_compatibility(
+        window.snapshots,
+        portfolio_scope_id=window.portfolio_scope_id,
+    )
+    trend_result = compute_portfolio_trends(window, compatibility=validation)
+    recurring_result = compute_recurring_risks(window, compatibility=validation)
+    confidence_caps = [
+        *validation.confidence_caps,
+        *trend_result.confidence_caps,
+        *recurring_result.confidence_caps,
+    ]
+    limitations = [
+        *window.limitations,
+        *validation.limitations,
+        *trend_result.limitations,
+        *recurring_result.limitations,
+    ]
+    if not validation.comparable or trend_result.independent_snapshot_count < 2:
+        limitations.append("Change explanation is unavailable because fewer than two comparable stored snapshots were available.")
+        return _change_explanation_result(
+            window=window,
+            compatibility=validation,
+            subject=subject,
+            trend_result=trend_result,
+            direction=PortfolioChangeExplanationDirection.UNAVAILABLE,
+            explanation_scope=PortfolioChangeExplanationScope.UNAVAILABLE,
+            result_available=False,
+            explanation_available=False,
+            confidence_caps=confidence_caps,
+            limitations=limitations,
+        )
+
+    metric_evidence = _change_metric_evidence(trend_result, subject)
+    material_metrics = tuple(evidence for evidence in metric_evidence if evidence.material)
+    pnl_source_mismatch = _pnl_source_mismatch(trend_result, subject)
+    if pnl_source_mismatch:
+        confidence_caps.append("pnl_source_mismatch:65")
+        limitations.append("PnL source mismatch limits the explanation.")
+    data_quality_limitations = _data_quality_change_limitations(trend_result, subject)
+    limitations.extend(data_quality_limitations)
+    rank_confirmations, rank_conflicts = _rank_explanation_context(trend_result, subject, material_metrics)
+    recurring_confirmations, recurring_conflicts = _recurring_explanation_context(
+        recurring_result,
+        subject,
+        material_metrics,
+    )
+    direction, explanation_scope, broad, strong_single, coverage_driven, classification_limitations = (
+        _classify_change_explanation(material_metrics)
+    )
+    limitations.extend(classification_limitations)
+    return _change_explanation_result(
+        window=window,
+        compatibility=validation,
+        subject=subject,
+        trend_result=trend_result,
+        direction=direction,
+        explanation_scope=explanation_scope,
+        result_available=True,
+        explanation_available=True,
+        all_metric_evidence=metric_evidence,
+        material_metrics=material_metrics,
+        rank_confirmations=rank_confirmations,
+        rank_conflicts=rank_conflicts,
+        recurring_risk_confirmations=recurring_confirmations,
+        recurring_risk_conflicts=recurring_conflicts,
+        broad_interpretive_movement=broad,
+        material_metric_count=len(material_metrics),
+        strong_single_metric=strong_single,
+        coverage_driven=coverage_driven,
+        pnl_source_mismatch=pnl_source_mismatch,
+        confidence_caps=confidence_caps,
+        limitations=limitations,
     )
 
 
@@ -1961,6 +2056,300 @@ def _confidence_cap_value(cap: str) -> int | None:
         return int(cap.rsplit(":", 1)[1])
     except ValueError:
         return None
+
+
+def _change_explanation_result(
+    *,
+    window: PortfolioTrendWindowSelection,
+    compatibility: PortfolioPI3CompatibilityValidation,
+    subject: str,
+    trend_result: PortfolioTrendResult,
+    direction: PortfolioChangeExplanationDirection,
+    explanation_scope: PortfolioChangeExplanationScope,
+    result_available: bool,
+    explanation_available: bool,
+    confidence_caps: list[str],
+    limitations: list[str],
+    all_metric_evidence: tuple[PortfolioChangeMetricEvidence, ...] = (),
+    material_metrics: tuple[PortfolioChangeMetricEvidence, ...] = (),
+    rank_confirmations: tuple[str, ...] = (),
+    rank_conflicts: tuple[str, ...] = (),
+    recurring_risk_confirmations: tuple[str, ...] = (),
+    recurring_risk_conflicts: tuple[str, ...] = (),
+    broad_interpretive_movement: bool = False,
+    material_metric_count: int = 0,
+    strong_single_metric: bool = False,
+    coverage_driven: bool = False,
+    pnl_source_mismatch: bool = False,
+) -> PortfolioChangeExplanationResult:
+    confidence = _confidence_score_for_snapshots(_independent_snapshots_for_result(trend_result), confidence_caps)
+    return PortfolioChangeExplanationResult(
+        window=window,
+        compatibility=compatibility,
+        subject=subject,
+        result_available=result_available,
+        explanation_available=explanation_available,
+        direction=direction,
+        explanation_scope=explanation_scope,
+        snapshot_ids=trend_result.snapshot_ids,
+        independent_snapshot_ids=trend_result.independent_snapshot_ids,
+        material_metrics=material_metrics,
+        all_metric_evidence=all_metric_evidence,
+        rank_confirmations=tuple(_dedupe_strings(rank_confirmations)),
+        rank_conflicts=tuple(_dedupe_strings(rank_conflicts)),
+        recurring_risk_confirmations=tuple(_dedupe_strings(recurring_risk_confirmations)),
+        recurring_risk_conflicts=tuple(_dedupe_strings(recurring_risk_conflicts)),
+        broad_interpretive_movement=broad_interpretive_movement,
+        material_metric_count=material_metric_count,
+        strong_single_metric=strong_single_metric,
+        coverage_driven=coverage_driven,
+        pnl_source_mismatch=pnl_source_mismatch,
+        confidence=confidence,
+        confidence_caps=tuple(_dedupe_strings(confidence_caps)),
+        limitations=tuple(_dedupe_strings(limitations)),
+    )
+
+
+def _change_metric_evidence(
+    trend_result: PortfolioTrendResult,
+    subject: str,
+) -> tuple[PortfolioChangeMetricEvidence, ...]:
+    if subject == "portfolio":
+        trends = (trend_result.health_trend,) if trend_result.health_trend is not None else ()
+    else:
+        trends = tuple(trend for trend in trend_result.metric_trends if trend.subject == subject)
+    evidence = []
+    for trend in trends:
+        if trend is None or not trend.delta_available:
+            continue
+        contribution = _metric_contribution(trend)
+        evidence.append(
+            PortfolioChangeMetricEvidence(
+                metric_name=trend.metric_name,
+                subject=trend.subject,
+                direction=trend.direction,
+                contribution=contribution,
+                material=trend.material,
+                coverage_driven=trend.coverage_driven or trend.metric_name in _EXPLANATION_COVERAGE_METRICS,
+                baseline_value=trend.baseline_value,
+                current_value=trend.current_value,
+                delta=trend.delta,
+                threshold=trend.threshold,
+                limitations=trend.limitations,
+            )
+        )
+    return tuple(evidence)
+
+
+def _metric_contribution(trend: PortfolioMetricTrend) -> str:
+    if trend.direction is PortfolioTrendDirection.COVERAGE_DRIVEN or trend.coverage_driven:
+        return "coverage"
+    if trend.direction is PortfolioTrendDirection.IMPROVING:
+        return "improvement"
+    if trend.direction is PortfolioTrendDirection.DETERIORATING:
+        return "deterioration"
+    if trend.delta is None or trend.delta == 0:
+        return "neutral"
+    sign = _sign(trend.delta)
+    if trend.metric_name in _EXPLANATION_COVERAGE_METRICS:
+        return "coverage"
+    if trend.metric_name in _LOWER_IS_BETTER_METRICS:
+        return "improvement" if sign < 0 else "deterioration"
+    if trend.metric_name in _NEUTRAL_METRICS:
+        return "neutral"
+    return "improvement" if sign > 0 else "deterioration"
+
+
+def _classify_change_explanation(
+    material_metrics: tuple[PortfolioChangeMetricEvidence, ...],
+) -> tuple[
+    PortfolioChangeExplanationDirection,
+    PortfolioChangeExplanationScope,
+    bool,
+    bool,
+    bool,
+    tuple[str, ...],
+]:
+    limitations: list[str] = []
+    market_metrics = tuple(metric for metric in material_metrics if not metric.coverage_driven)
+    coverage_metrics = tuple(metric for metric in material_metrics if metric.coverage_driven)
+    improving = tuple(metric for metric in market_metrics if metric.contribution == "improvement")
+    deteriorating = tuple(metric for metric in market_metrics if metric.contribution == "deterioration")
+
+    if not material_metrics:
+        limitations.append("No material change was detected under the configured thresholds.")
+        return (
+            PortfolioChangeExplanationDirection.NO_MATERIAL_CHANGE,
+            PortfolioChangeExplanationScope.NO_MATERIAL_CHANGE,
+            False,
+            False,
+            False,
+            tuple(limitations),
+        )
+    if not market_metrics and coverage_metrics:
+        limitations.append("Material movement is coverage-driven, not market-driven.")
+        return (
+            PortfolioChangeExplanationDirection.COVERAGE_DRIVEN,
+            PortfolioChangeExplanationScope.COVERAGE_DRIVEN,
+            False,
+            False,
+            True,
+            tuple(limitations),
+        )
+    if improving and deteriorating:
+        limitations.append("Mixed signals prevent a forced improvement or deterioration explanation.")
+        return (
+            PortfolioChangeExplanationDirection.MIXED,
+            PortfolioChangeExplanationScope.MIXED,
+            False,
+            False,
+            False,
+            tuple(limitations),
+        )
+
+    directional = improving or deteriorating
+    if not directional:
+        limitations.append("Material movement is not directionally interpretable.")
+        return (
+            PortfolioChangeExplanationDirection.NO_MATERIAL_CHANGE,
+            PortfolioChangeExplanationScope.NO_MATERIAL_CHANGE,
+            False,
+            False,
+            False,
+            tuple(limitations),
+        )
+    strong_single = len(directional) == 1 and _strong_single_metric(directional[0])
+    broad = len(directional) >= 2 or strong_single
+    direction = (
+        PortfolioChangeExplanationDirection.IMPROVEMENT
+        if improving
+        else PortfolioChangeExplanationDirection.DETERIORATION
+    )
+    scope = (
+        PortfolioChangeExplanationScope.BROAD_INTERPRETIVE
+        if broad
+        else PortfolioChangeExplanationScope.METRIC_SPECIFIC
+    )
+    if scope is PortfolioChangeExplanationScope.METRIC_SPECIFIC:
+        limitations.append("Single material metric supports metric-specific explanation only.")
+    return direction, scope, broad, strong_single, False, tuple(limitations)
+
+
+def _strong_single_metric(metric: PortfolioChangeMetricEvidence) -> bool:
+    if metric.delta is None or metric.threshold is None or metric.threshold <= 0:
+        return False
+    return abs(metric.delta) >= metric.threshold * 2.0 and metric.metric_name not in {"broker_pnl", "broker_pnl_pct"}
+
+
+def _rank_explanation_context(
+    trend_result: PortfolioTrendResult,
+    subject: str,
+    material_metrics: tuple[PortfolioChangeMetricEvidence, ...],
+) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    direction = _dominant_market_direction(material_metrics)
+    if direction is None:
+        return (), ()
+    confirmations: list[str] = []
+    conflicts: list[str] = []
+    for rank in trend_result.rank_trends:
+        if rank.ranking_name not in _RISK_RANK_NAMES or not rank.material:
+            continue
+        if rank.current_symbol == subject and direction == "deterioration":
+            confirmations.append(rank.ranking_name.value)
+        elif rank.baseline_symbol == subject and rank.current_symbol != subject and direction == "deterioration":
+            conflicts.append(rank.ranking_name.value)
+        elif rank.baseline_symbol == subject and rank.current_symbol != subject and direction == "improvement":
+            confirmations.append(rank.ranking_name.value)
+        elif rank.current_symbol == subject and direction == "improvement":
+            conflicts.append(rank.ranking_name.value)
+    return tuple(confirmations), tuple(conflicts)
+
+
+def _recurring_explanation_context(
+    recurring_result: PortfolioRecurringRiskResult,
+    subject: str,
+    material_metrics: tuple[PortfolioChangeMetricEvidence, ...],
+) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    direction = _dominant_market_direction(material_metrics)
+    if direction is None:
+        return (), ()
+    confirmations: list[str] = []
+    conflicts: list[str] = []
+    active_statuses = {
+        PortfolioRecurringRiskStatus.RECURRING,
+        PortfolioRecurringRiskStatus.PERSISTENT,
+        PortfolioRecurringRiskStatus.NEWLY_RECURRING,
+    }
+    resolved_statuses = {PortfolioRecurringRiskStatus.HISTORICAL_RESOLVED, PortfolioRecurringRiskStatus.ABSENT}
+    for risk in recurring_result.risks:
+        if risk.symbol != subject or risk.data_quality_driven:
+            continue
+        if risk.status in active_statuses and direction == "deterioration":
+            confirmations.append(risk.lens)
+        elif risk.status in resolved_statuses and direction == "deterioration":
+            conflicts.append(risk.lens)
+        elif risk.status in resolved_statuses and direction == "improvement":
+            confirmations.append(risk.lens)
+        elif risk.status in active_statuses and direction == "improvement":
+            conflicts.append(risk.lens)
+    return tuple(confirmations), tuple(conflicts)
+
+
+def _dominant_market_direction(
+    material_metrics: tuple[PortfolioChangeMetricEvidence, ...],
+) -> str | None:
+    market_metrics = tuple(metric for metric in material_metrics if not metric.coverage_driven)
+    improving = any(metric.contribution == "improvement" for metric in market_metrics)
+    deteriorating = any(metric.contribution == "deterioration" for metric in market_metrics)
+    if improving == deteriorating:
+        return None
+    return "improvement" if improving else "deterioration"
+
+
+def _pnl_source_mismatch(trend_result: PortfolioTrendResult, subject: str) -> bool:
+    snapshots = _independent_snapshots_for_result(trend_result)
+    if subject == "portfolio" or len(snapshots) < 2:
+        return False
+    baseline = _position_by_symbol(snapshots[0], subject)
+    current = _position_by_symbol(snapshots[-1], subject)
+    if baseline is None or current is None:
+        return False
+    return baseline.pnl_source != current.pnl_source
+
+
+def _data_quality_change_limitations(
+    trend_result: PortfolioTrendResult,
+    subject: str,
+) -> tuple[str, ...]:
+    if subject == "portfolio":
+        return ()
+    snapshots = _independent_snapshots_for_result(trend_result)
+    if len(snapshots) < 2:
+        return ()
+    positions = tuple(
+        position
+        for position in (
+            _position_by_symbol(snapshots[0], subject),
+            _position_by_symbol(snapshots[-1], subject),
+        )
+        if position is not None
+    )
+    limitations = []
+    if any(
+        position.freshness in {Freshness.STALE_CACHE, Freshness.HISTORICAL_ONLY, Freshness.UNAVAILABLE}
+        for position in positions
+    ):
+        limitations.append("Data-quality or freshness limitations affect the explanation.")
+    if any((position.data_quality_score or 0.0) >= DATA_QUALITY_RECURRENCE_THRESHOLD for position in positions):
+        limitations.append("Data-quality score limitations affect the explanation.")
+    return tuple(limitations)
+
+
+def _independent_snapshots_for_result(trend_result: PortfolioTrendResult) -> tuple[PortfolioSnapshot, ...]:
+    independent_ids = set(trend_result.independent_snapshot_ids)
+    if not independent_ids:
+        return ()
+    return tuple(snapshot for snapshot in trend_result.window.snapshots if snapshot.snapshot_id in independent_ids)
 
 
 def _pnl_component(snapshot: PortfolioSnapshot) -> PortfolioHealthComponent:

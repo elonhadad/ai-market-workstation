@@ -945,6 +945,66 @@ class PortfolioRecurringRiskResult:
     limitations: tuple[str, ...] = field(default_factory=tuple)
 
 
+class PortfolioChangeExplanationDirection(str, Enum):
+    UNAVAILABLE = "unavailable"
+    NO_MATERIAL_CHANGE = "no_material_change"
+    IMPROVEMENT = "improvement"
+    DETERIORATION = "deterioration"
+    MIXED = "mixed"
+    COVERAGE_DRIVEN = "coverage_driven"
+
+
+class PortfolioChangeExplanationScope(str, Enum):
+    UNAVAILABLE = "unavailable"
+    NO_MATERIAL_CHANGE = "no_material_change"
+    METRIC_SPECIFIC = "metric_specific"
+    BROAD_INTERPRETIVE = "broad_interpretive"
+    MIXED = "mixed"
+    COVERAGE_DRIVEN = "coverage_driven"
+
+
+@dataclass(frozen=True)
+class PortfolioChangeMetricEvidence:
+    metric_name: str
+    subject: str
+    direction: PortfolioTrendDirection
+    contribution: str
+    material: bool
+    coverage_driven: bool
+    baseline_value: float | None
+    current_value: float | None
+    delta: float | None
+    threshold: float | None
+    limitations: tuple[str, ...] = field(default_factory=tuple)
+
+
+@dataclass(frozen=True)
+class PortfolioChangeExplanationResult:
+    window: PortfolioTrendWindowSelection
+    compatibility: PortfolioPI3CompatibilityValidation
+    subject: str
+    result_available: bool
+    explanation_available: bool
+    direction: PortfolioChangeExplanationDirection
+    explanation_scope: PortfolioChangeExplanationScope
+    snapshot_ids: tuple[int | None, ...]
+    independent_snapshot_ids: tuple[int | None, ...]
+    material_metrics: tuple[PortfolioChangeMetricEvidence, ...] = field(default_factory=tuple)
+    all_metric_evidence: tuple[PortfolioChangeMetricEvidence, ...] = field(default_factory=tuple)
+    rank_confirmations: tuple[str, ...] = field(default_factory=tuple)
+    rank_conflicts: tuple[str, ...] = field(default_factory=tuple)
+    recurring_risk_confirmations: tuple[str, ...] = field(default_factory=tuple)
+    recurring_risk_conflicts: tuple[str, ...] = field(default_factory=tuple)
+    broad_interpretive_movement: bool = False
+    material_metric_count: int = 0
+    strong_single_metric: bool = False
+    coverage_driven: bool = False
+    pnl_source_mismatch: bool = False
+    confidence: int = 0
+    confidence_caps: tuple[str, ...] = field(default_factory=tuple)
+    limitations: tuple[str, ...] = field(default_factory=tuple)
+
+
 @dataclass(frozen=True)
 class PortfolioPI3Result:
     request: PortfolioPI3Request
