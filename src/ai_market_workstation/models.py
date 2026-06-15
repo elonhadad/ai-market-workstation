@@ -895,6 +895,56 @@ class PortfolioTrendResult:
     limitations: tuple[str, ...] = field(default_factory=tuple)
 
 
+class PortfolioRecurringRiskStatus(str, Enum):
+    UNAVAILABLE = "unavailable"
+    ABSENT = "absent"
+    RECURRING = "recurring"
+    PERSISTENT = "persistent"
+    NEWLY_RECURRING = "newly_recurring"
+    HISTORICAL_RESOLVED = "historical_resolved"
+    RANK_CHURN = "rank_churn"
+
+
+@dataclass(frozen=True)
+class PortfolioRecurringRisk:
+    lens: str
+    symbol: str
+    category: str
+    status: PortfolioRecurringRiskStatus
+    recurrence_available: bool
+    active: bool
+    persistent: bool
+    occurrence_count: int
+    independent_snapshot_count: int
+    observed_snapshot_ids: tuple[int | None, ...] = field(default_factory=tuple)
+    first_observed_snapshot_id: int | None = None
+    latest_observed_snapshot_id: int | None = None
+    latest_snapshot_id: int | None = None
+    confidence: int = 0
+    data_quality_driven: bool = False
+    rank_churn: bool = False
+    evidence: tuple[str, ...] = field(default_factory=tuple)
+    confidence_caps: tuple[str, ...] = field(default_factory=tuple)
+    limitations: tuple[str, ...] = field(default_factory=tuple)
+
+
+@dataclass(frozen=True)
+class PortfolioRecurringRiskResult:
+    window: PortfolioTrendWindowSelection
+    compatibility: PortfolioPI3CompatibilityValidation
+    result_available: bool
+    recurrence_available: bool
+    snapshot_ids: tuple[int | None, ...]
+    independent_snapshot_ids: tuple[int | None, ...]
+    independent_snapshot_count: int
+    excluded_duplicate_snapshot_ids: tuple[int | None, ...] = field(default_factory=tuple)
+    excluded_near_duplicate_snapshot_ids: tuple[int | None, ...] = field(default_factory=tuple)
+    risks: tuple[PortfolioRecurringRisk, ...] = field(default_factory=tuple)
+    confidence: int = 0
+    confidence_caps: tuple[str, ...] = field(default_factory=tuple)
+    limitations: tuple[str, ...] = field(default_factory=tuple)
+
+
 @dataclass(frozen=True)
 class PortfolioPI3Result:
     request: PortfolioPI3Request

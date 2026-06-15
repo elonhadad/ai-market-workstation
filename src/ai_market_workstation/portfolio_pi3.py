@@ -3,8 +3,9 @@
 Phase 1 defines request/result contracts, deterministic trend-window selection,
 and compatibility validation. Phase 2 adds deterministic portfolio health
 scoring and health movement classification. Phase 3 adds conservative stored
-snapshot trend detection. This module intentionally does not calculate
-recurring risks, weekly summaries, review workflows, or formatted responses.
+snapshot trend detection. Phase 4 adds recurring-risk detection. This module
+intentionally does not calculate weekly summaries, review workflows, or
+formatted responses.
 """
 
 from __future__ import annotations
@@ -26,6 +27,9 @@ from ai_market_workstation.models import (
     PortfolioPI3VersionMetadata,
     PortfolioRankTrend,
     PortfolioRankTrendPoint,
+    PortfolioRecurringRisk,
+    PortfolioRecurringRiskResult,
+    PortfolioRecurringRiskStatus,
     PortfolioSnapshot,
     PortfolioSnapshotPosition,
     PortfolioSnapshotRankName,
@@ -52,6 +56,12 @@ UNKNOWN_HEALTH_COMPONENT_SCORE = 50.0
 NEAR_DUPLICATE_CAPTURE_MINUTES = 60
 RANK_SCORE_MATERIALITY_THRESHOLD = 5.0
 RANK_SCORE_CHURN_THRESHOLD = 3.0
+RECURRENCE_PERSISTENCE_RATIO = 0.70
+ATTENTION_RECURRENCE_THRESHOLD = 70.0
+TECHNICAL_WEAKNESS_THRESHOLD = 40.0
+SUPPORT_PRESSURE_THRESHOLD = 7.0
+CONFIDENCE_WEAKNESS_THRESHOLD = 50
+DATA_QUALITY_RECURRENCE_THRESHOLD = 50.0
 
 _HEALTH_COMPONENT_WEIGHTS = {
     "pnl_contribution_quality": 15.0,
@@ -77,6 +87,20 @@ _TRENDABLE_POSITION_METRICS = (
 )
 _LOWER_IS_BETTER_METRICS = {"attention_score", "data_quality_score"}
 _NEUTRAL_METRICS = {"market_value"}
+_RANK_RECURRENCE_LENSES = {
+    "attention_first": PortfolioSnapshotRankName.ATTENTION_FIRST,
+    "biggest_damage": PortfolioSnapshotRankName.BIGGEST_DAMAGE,
+    "closest_to_support": PortfolioSnapshotRankName.CLOSEST_TO_SUPPORT,
+    "weakest_technical": PortfolioSnapshotRankName.WEAKEST_TECHNICAL,
+    "largest_exposure": PortfolioSnapshotRankName.LARGEST_EXPOSURE,
+}
+_NON_RANK_RECURRENCE_LENSES = (
+    "negative_pnl_drag",
+    "support_pressure",
+    "technical_weakness",
+    "confidence_weakness",
+    "data_quality_recurrence",
+)
 
 
 class PortfolioPI3WindowSelectionError(ValueError):
@@ -89,6 +113,14 @@ class _IndependentSnapshotSelection:
     excluded_duplicate_snapshot_ids: tuple[int | None, ...]
     excluded_near_duplicate_snapshot_ids: tuple[int | None, ...]
     limitations: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class _RecurringRiskObservation:
+    present: bool
+    rank_churn: bool = False
+    evidence: tuple[str, ...] = ()
+    limitations: tuple[str, ...] = ()
 
 
 def default_pi3_version_metadata() -> PortfolioPI3VersionMetadata:
@@ -376,6 +408,66 @@ def compute_portfolio_trends(
         metric_trends=metric_trends,
         rank_trends=rank_trends,
         health_trend=health_trend,
+        confidence_caps=tuple(_dedupe_strings(confidence_caps)),
+        limitations=tuple(_dedupe_strings(limitations)),
+    )
+
+
+def compute_recurring_risks(
+    window: PortfolioTrendWindowSelection,
+    *,
+    compatibility: PortfolioPI3CompatibilityValidation | None = None,
+) -> PortfolioRecurringRiskResult:
+    """Compute conservative recurring-risk states from stored snapshot history."""
+
+    selected_snapshots = _sort_snapshots(window.snapshots)
+    validation = compatibility or validate_pi3_snapshot_compatibility(
+        selected_snapshots,
+        portfolio_scope_id=window.portfolio_scope_id,
+    )
+    confidence_caps = list(validation.confidence_caps)
+    limitations = [*window.limitations, *validation.limitations]
+    independent = _select_independent_snapshots(
+        selected_snapshots,
+        include_intraday_duplicates=window.request.include_intraday_duplicates,
+    )
+    limitations.extend(independent.limitations)
+    independent_count = len(independent.snapshots)
+    snapshot_ids = tuple(snapshot.snapshot_id for snapshot in selected_snapshots)
+    independent_snapshot_ids = tuple(snapshot.snapshot_id for snapshot in independent.snapshots)
+
+    if independent_count == 0:
+        limitations.append("Recurrence is unavailable because insufficient independent snapshot history was selected.")
+    elif independent_count == 1:
+        limitations.append("Recurrence is unavailable because fewer than two independent snapshots were selected.")
+    elif independent_count == 2:
+        confidence_caps.append("two_snapshots_recurring_only:60")
+        limitations.append("Two independent snapshots can identify recurrence but not persistent risk.")
+    if independent.excluded_near_duplicate_snapshot_ids:
+        confidence_caps.append("near_duplicate_snapshots_excluded:55")
+
+    recurrence_available = validation.comparable and independent_count >= 2
+    if not validation.comparable:
+        limitations.append("Recurrence is unavailable because selected snapshots are not comparable.")
+
+    risks = (
+        _compute_recurring_risk_items(independent.snapshots, confidence_caps)
+        if recurrence_available
+        else ()
+    )
+    confidence = _confidence_score_for_snapshots(independent.snapshots, confidence_caps)
+    return PortfolioRecurringRiskResult(
+        window=window,
+        compatibility=validation,
+        result_available=recurrence_available,
+        recurrence_available=recurrence_available,
+        snapshot_ids=snapshot_ids,
+        independent_snapshot_ids=independent_snapshot_ids,
+        independent_snapshot_count=independent_count,
+        excluded_duplicate_snapshot_ids=independent.excluded_duplicate_snapshot_ids,
+        excluded_near_duplicate_snapshot_ids=independent.excluded_near_duplicate_snapshot_ids,
+        risks=risks,
+        confidence=confidence,
         confidence_caps=tuple(_dedupe_strings(confidence_caps)),
         limitations=tuple(_dedupe_strings(limitations)),
     )
@@ -1511,6 +1603,364 @@ def _sign(value: float) -> int:
 
 def _round_optional(value: float | None) -> float | None:
     return None if value is None else round(value, 4)
+
+
+def _compute_recurring_risk_items(
+    snapshots: tuple[PortfolioSnapshot, ...],
+    result_confidence_caps: list[str],
+) -> tuple[PortfolioRecurringRisk, ...]:
+    candidates = _recurring_risk_candidates(snapshots)
+    return tuple(
+        _build_recurring_risk(snapshots, lens, symbol, result_confidence_caps)
+        for lens, symbol in candidates
+    )
+
+
+def _recurring_risk_candidates(snapshots: tuple[PortfolioSnapshot, ...]) -> tuple[tuple[str, str], ...]:
+    candidates: set[tuple[str, str]] = set()
+    symbols = {
+        position.canonical_symbol
+        for snapshot in snapshots
+        for position in snapshot.positions
+    }
+    for lens in _NON_RANK_RECURRENCE_LENSES:
+        for symbol in symbols:
+            candidates.add((lens, symbol))
+    for lens, ranking_name in _RANK_RECURRENCE_LENSES.items():
+        for snapshot in snapshots:
+            top = _top_rank(snapshot.rankings, ranking_name)
+            if top is not None:
+                candidates.add((lens, top.canonical_symbol))
+    return tuple(sorted(candidates))
+
+
+def _build_recurring_risk(
+    snapshots: tuple[PortfolioSnapshot, ...],
+    lens: str,
+    symbol: str,
+    result_confidence_caps: list[str],
+) -> PortfolioRecurringRisk:
+    observations = tuple(_recurring_observation(snapshot, lens, symbol) for snapshot in snapshots)
+    occurrence_indices = tuple(
+        index
+        for index, observation in enumerate(observations)
+        if observation.present
+    )
+    observed_snapshot_ids = tuple(
+        snapshot.snapshot_id
+        for snapshot, observation in zip(snapshots, observations, strict=True)
+        if observation.present
+    )
+    occurrence_count = len(observed_snapshot_ids)
+    independent_count = len(snapshots)
+    active = bool(observations and observations[-1].present)
+    rank_churn = any(observation.rank_churn for observation in observations)
+    persistent = (
+        independent_count >= 3
+        and active
+        and independent_count > 0
+        and occurrence_count / independent_count >= RECURRENCE_PERSISTENCE_RATIO
+    )
+    status = _recurring_risk_status(
+        len(snapshots),
+        occurrence_indices,
+        occurrence_count,
+        active,
+        persistent,
+        rank_churn,
+    )
+    limitations = [limitation for observation in observations for limitation in observation.limitations]
+    evidence = [evidence for observation in observations for evidence in observation.evidence]
+    if status is PortfolioRecurringRiskStatus.RECURRING and independent_count == 2:
+        limitations.append("Two independent snapshots can identify recurrence but not persistent risk.")
+    elif status is PortfolioRecurringRiskStatus.NEWLY_RECURRING:
+        limitations.append("Risk is newly recurring because earlier independent snapshots did not meet severity.")
+    elif status is PortfolioRecurringRiskStatus.HISTORICAL_RESOLVED:
+        limitations.append("Latest snapshot no longer meets severity; classified as historical/resolved.")
+    elif status is PortfolioRecurringRiskStatus.ABSENT:
+        limitations.append("Recurrence severity gate was not met in at least two independent snapshots.")
+    elif status is PortfolioRecurringRiskStatus.RANK_CHURN:
+        limitations.append("Repeated rank label is treated as churn because ranking score margin was too small.")
+
+    confidence_caps = list(result_confidence_caps)
+    if _risk_category(lens) == "data_quality":
+        confidence_caps.append("data_quality_recurrence:70")
+    confidence = _confidence_score_for_snapshots(snapshots, confidence_caps)
+    return PortfolioRecurringRisk(
+        lens=lens,
+        symbol=symbol,
+        category=_risk_category(lens),
+        status=status,
+        recurrence_available=independent_count >= 2,
+        active=active and status not in {
+            PortfolioRecurringRiskStatus.ABSENT,
+            PortfolioRecurringRiskStatus.RANK_CHURN,
+        },
+        persistent=persistent and status is PortfolioRecurringRiskStatus.PERSISTENT,
+        occurrence_count=occurrence_count,
+        independent_snapshot_count=independent_count,
+        observed_snapshot_ids=observed_snapshot_ids,
+        first_observed_snapshot_id=observed_snapshot_ids[0] if observed_snapshot_ids else None,
+        latest_observed_snapshot_id=observed_snapshot_ids[-1] if observed_snapshot_ids else None,
+        latest_snapshot_id=snapshots[-1].snapshot_id if snapshots else None,
+        confidence=confidence,
+        data_quality_driven=_risk_category(lens) == "data_quality",
+        rank_churn=rank_churn and status is PortfolioRecurringRiskStatus.RANK_CHURN,
+        evidence=tuple(_dedupe_strings(evidence)),
+        confidence_caps=tuple(_dedupe_strings(confidence_caps)),
+        limitations=tuple(_dedupe_strings(limitations)),
+    )
+
+
+def _recurring_risk_status(
+    independent_snapshot_count: int,
+    occurrence_indices: tuple[int, ...],
+    occurrence_count: int,
+    active: bool,
+    persistent: bool,
+    rank_churn: bool,
+) -> PortfolioRecurringRiskStatus:
+    if independent_snapshot_count < 2:
+        return PortfolioRecurringRiskStatus.UNAVAILABLE
+    if persistent:
+        return PortfolioRecurringRiskStatus.PERSISTENT
+    if occurrence_count >= 2 and active:
+        if occurrence_indices and occurrence_indices[0] > 0:
+            return PortfolioRecurringRiskStatus.NEWLY_RECURRING
+        return PortfolioRecurringRiskStatus.RECURRING
+    if occurrence_count >= 2 and not active:
+        return PortfolioRecurringRiskStatus.HISTORICAL_RESOLVED
+    if rank_churn:
+        return PortfolioRecurringRiskStatus.RANK_CHURN
+    return PortfolioRecurringRiskStatus.ABSENT
+
+
+def _recurring_observation(
+    snapshot: PortfolioSnapshot,
+    lens: str,
+    symbol: str,
+) -> _RecurringRiskObservation:
+    if lens in _RANK_RECURRENCE_LENSES:
+        return _rank_recurring_observation(snapshot, lens, symbol, _RANK_RECURRENCE_LENSES[lens])
+    position = _position_by_symbol(snapshot, symbol)
+    if position is None:
+        return _RecurringRiskObservation(False, limitations=(f"{symbol} was not present in the snapshot.",))
+    if lens == "negative_pnl_drag":
+        return _severity_observation(
+            _negative_pnl_drag_is_severe(snapshot, position),
+            f"{symbol} negative PnL drag met severity.",
+            f"{symbol} negative PnL drag did not meet severity.",
+        )
+    if lens == "support_pressure":
+        return _severity_observation(
+            _support_pressure_is_severe(position),
+            f"{symbol} support pressure met severity.",
+            f"{symbol} support pressure did not meet severity.",
+        )
+    if lens == "technical_weakness":
+        return _severity_observation(
+            _technical_weakness_is_severe(position),
+            f"{symbol} technical weakness met severity.",
+            f"{symbol} technical weakness did not meet severity.",
+        )
+    if lens == "confidence_weakness":
+        return _severity_observation(
+            _confidence_weakness_is_severe(position),
+            f"{symbol} confidence weakness met severity.",
+            f"{symbol} confidence weakness did not meet severity.",
+        )
+    if lens == "data_quality_recurrence":
+        return _severity_observation(
+            _data_quality_recurrence_is_severe(snapshot, position),
+            f"{symbol} data-quality recurrence met severity.",
+            f"{symbol} data-quality recurrence did not meet severity.",
+        )
+    return _RecurringRiskObservation(False, limitations=(f"{lens} recurrence lens is unavailable.",))
+
+
+def _rank_recurring_observation(
+    snapshot: PortfolioSnapshot,
+    lens: str,
+    symbol: str,
+    ranking_name: PortfolioSnapshotRankName,
+) -> _RecurringRiskObservation:
+    top = _top_rank(snapshot.rankings, ranking_name)
+    if top is None or top.canonical_symbol != symbol:
+        return _RecurringRiskObservation(False)
+    margin = _top_rank_score_margin(snapshot.rankings, ranking_name)
+    if margin is None:
+        return _RecurringRiskObservation(
+            False,
+            limitations=(f"{lens} rank score margin is unavailable.",),
+        )
+    if margin < RANK_SCORE_MATERIALITY_THRESHOLD:
+        return _RecurringRiskObservation(
+            False,
+            rank_churn=True,
+            limitations=(f"{lens} rank score margin is below materiality.",),
+        )
+    position = _position_by_symbol(snapshot, symbol)
+    if position is None:
+        return _RecurringRiskObservation(False, limitations=(f"{symbol} rank holder was missing from positions.",))
+    severity = _rank_lens_severity(snapshot, position, lens)
+    if not severity:
+        return _RecurringRiskObservation(
+            False,
+            limitations=(f"{lens} repeated rank label did not meet severity gate.",),
+        )
+    return _RecurringRiskObservation(
+        True,
+        evidence=(f"{lens}:{symbol}:rank=1:margin={margin:.4f}",),
+    )
+
+
+def _rank_lens_severity(snapshot: PortfolioSnapshot, position: PortfolioSnapshotPosition, lens: str) -> bool:
+    if lens == "attention_first":
+        return position.attention_score is not None and position.attention_score >= ATTENTION_RECURRENCE_THRESHOLD
+    if lens == "biggest_damage":
+        return _negative_pnl_drag_is_severe(snapshot, position)
+    if lens == "closest_to_support":
+        return _support_pressure_is_severe(position)
+    if lens == "weakest_technical":
+        return _technical_weakness_is_severe(position)
+    if lens == "largest_exposure":
+        return _largest_exposure_is_severe(snapshot, position)
+    return False
+
+
+def _top_rank_score_margin(
+    rankings: tuple[PortfolioSnapshotRanking, ...],
+    ranking_name: PortfolioSnapshotRankName,
+) -> float | None:
+    candidates = sorted(
+        (ranking for ranking in rankings if ranking.ranking_name is ranking_name),
+        key=lambda ranking: (ranking.rank, ranking.canonical_symbol),
+    )
+    if len(candidates) < 2:
+        return None
+    return abs(candidates[0].score - candidates[1].score)
+
+
+def _severity_observation(
+    severe: bool,
+    evidence: str,
+    limitation: str,
+) -> _RecurringRiskObservation:
+    if severe:
+        return _RecurringRiskObservation(True, evidence=(evidence,))
+    return _RecurringRiskObservation(False, limitations=(limitation,))
+
+
+def _negative_pnl_drag_is_severe(snapshot: PortfolioSnapshot, position: PortfolioSnapshotPosition) -> bool:
+    if position.broker_pnl is None:
+        return False
+    if position.broker_pnl_pct is not None and position.broker_pnl_pct <= -2.0:
+        return True
+    if snapshot.total_market_value is not None and snapshot.total_market_value > 0:
+        return position.broker_pnl < 0 and abs(position.broker_pnl) >= snapshot.total_market_value * 0.0025
+    return False
+
+
+def _support_pressure_is_severe(position: PortfolioSnapshotPosition) -> bool:
+    return position.support_distance_pct is not None and position.support_distance_pct <= SUPPORT_PRESSURE_THRESHOLD
+
+
+def _technical_weakness_is_severe(position: PortfolioSnapshotPosition) -> bool:
+    return position.technical_score is not None and position.technical_score <= TECHNICAL_WEAKNESS_THRESHOLD
+
+
+def _confidence_weakness_is_severe(position: PortfolioSnapshotPosition) -> bool:
+    return (
+        position.confidence_score <= CONFIDENCE_WEAKNESS_THRESHOLD
+        or position.confidence_band.lower() in {"low", "unavailable"}
+    )
+
+
+def _data_quality_recurrence_is_severe(
+    snapshot: PortfolioSnapshot,
+    position: PortfolioSnapshotPosition,
+) -> bool:
+    stale_freshness = position.freshness in {
+        Freshness.STALE_CACHE,
+        Freshness.HISTORICAL_ONLY,
+        Freshness.UNAVAILABLE,
+    }
+    quality_score = (
+        position.data_quality_score is not None
+        and position.data_quality_score >= DATA_QUALITY_RECURRENCE_THRESHOLD
+    )
+    source_mismatch = position.pnl_source not in {"broker_reported", "unavailable"}
+    return (
+        _position_is_top_ranked_or_exposure(snapshot, position)
+        and (stale_freshness or quality_score or source_mismatch or bool(position.data_quality_flags))
+    )
+
+
+def _position_is_top_ranked_or_exposure(
+    snapshot: PortfolioSnapshot,
+    position: PortfolioSnapshotPosition,
+) -> bool:
+    if position.market_value is not None:
+        market_values = [
+            other.market_value
+            for other in snapshot.positions
+            if other.market_value is not None
+        ]
+        if market_values and position.market_value >= max(market_values):
+            return True
+    for ranking_name in PortfolioSnapshotRankName:
+        top = _top_rank(snapshot.rankings, ranking_name)
+        if top is not None and top.canonical_symbol == position.canonical_symbol:
+            return True
+    return False
+
+
+def _largest_exposure_is_severe(snapshot: PortfolioSnapshot, position: PortfolioSnapshotPosition) -> bool:
+    if position.market_value is None or snapshot.total_market_value is None or snapshot.total_market_value <= 0:
+        return False
+    equal_weight = 100.0 / max(1, snapshot.position_count)
+    threshold = max(25.0, 1.5 * equal_weight)
+    weight_pct = position.market_value / snapshot.total_market_value * 100.0
+    return weight_pct >= threshold
+
+
+def _risk_category(lens: str) -> str:
+    if lens in {"negative_pnl_drag", "biggest_damage"}:
+        return "market"
+    if lens in {"closest_to_support", "support_pressure"}:
+        return "risk"
+    if lens in {"weakest_technical", "technical_weakness"}:
+        return "technical"
+    if lens == "largest_exposure":
+        return "exposure"
+    if lens == "data_quality_recurrence":
+        return "data_quality"
+    if lens == "confidence_weakness":
+        return "confidence"
+    return "rank"
+
+
+def _confidence_score_for_snapshots(
+    snapshots: tuple[PortfolioSnapshot, ...],
+    confidence_caps: Iterable[str],
+) -> int:
+    if not snapshots:
+        return 0
+    score = min(min(snapshot.portfolio_confidence for snapshot in snapshots), 80)
+    for cap in confidence_caps:
+        parsed = _confidence_cap_value(cap)
+        if parsed is not None:
+            score = min(score, parsed)
+    return score
+
+
+def _confidence_cap_value(cap: str) -> int | None:
+    if ":" not in cap:
+        return None
+    try:
+        return int(cap.rsplit(":", 1)[1])
+    except ValueError:
+        return None
 
 
 def _pnl_component(snapshot: PortfolioSnapshot) -> PortfolioHealthComponent:
