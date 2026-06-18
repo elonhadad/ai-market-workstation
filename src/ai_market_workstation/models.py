@@ -358,6 +358,9 @@ class PortfolioQuestionKind(str, Enum):
     CARRYING = "carrying"
     RANK_RISK = "rank_risk"
     RANK_STRENGTH = "rank_strength"
+    PREMARKET = "premarket"
+    AFTER_HOURS = "after_hours"
+    EXTENDED_HOURS = "extended_hours"
 
 
 @dataclass(frozen=True)
@@ -390,6 +393,30 @@ class PortfolioPositionAssessment:
     data_quality_flags: tuple[str, ...] = ()
     limitations: tuple[str, ...] = ()
     analysis: AnalysisResult | None = None
+
+
+@dataclass(frozen=True)
+class PortfolioSessionItem:
+    symbol: str
+    premarket_detected: bool
+    after_hours_detected: bool
+    regular_detected: bool
+    overnight_gap_pct: float | None
+    overnight_support: float | None
+    overnight_resistance: float | None
+    abnormal_move: bool
+    note: str
+
+
+@dataclass(frozen=True)
+class PortfolioSessionSummary:
+    requested_session: str
+    holdings_total: int
+    summaries_available: int
+    activity_symbols: tuple[str, ...]
+    abnormal_symbols: tuple[str, ...]
+    items: tuple[PortfolioSessionItem, ...]
+    limitations: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -461,6 +488,7 @@ class PortfolioAnalysisResult:
     changed_latest_session: str
     limitations: tuple[str, ...]
     sections: dict[str, str]
+    session_summary: PortfolioSessionSummary | None = None
 
 
 class SnapshotKind(str, Enum):

@@ -148,6 +148,14 @@ class McpCommandTests(unittest.TestCase):
         self.assertIn("portfolio_briefing question is too long", result.text)
         self.assertEqual(runner.calls, [])
 
+    def test_portfolio_briefing_description_includes_session_questions(self) -> None:
+        tools = {tool["name"]: tool for tool in mcp_server.tool_definitions()}
+        description = tools["portfolio_briefing"]["description"]
+
+        self.assertIn("premarket", description)
+        self.assertIn("after-hours", description)
+        self.assertIn("extended-hours activity", description)
+
     def test_capture_portfolio_snapshot_builds_existing_cli_command(self) -> None:
         runner = FakeRunner(stdout="Portfolio snapshot captured\nSnapshot id: 1")
 

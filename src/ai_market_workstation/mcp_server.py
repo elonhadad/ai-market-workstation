@@ -172,8 +172,8 @@ def tool_definitions() -> list[JSON]:
             "description": (
                 "Run a read-only PI-1 portfolio briefing through the existing workstation ask flow. "
                 "Use for portfolio-level risk, ranking, strength, weakness, support proximity, "
-                "attention-first, and what-changed questions. This returns engine output and "
-                "does not call providers directly."
+                "attention-first, premarket, after-hours, extended-hours activity, and "
+                "what-changed questions. This returns engine output and does not call providers directly."
             ),
             "inputSchema": {
                 "type": "object",

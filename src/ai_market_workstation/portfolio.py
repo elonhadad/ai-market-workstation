@@ -14,8 +14,11 @@ from ai_market_workstation.models import (
     PortfolioAnalysisResult,
     PortfolioConfidenceBreakdown,
     PortfolioPositionAssessment,
+    PortfolioQuestionKind,
     PortfolioRankingItem,
     PortfolioRankings,
+    PortfolioSessionItem,
+    PortfolioSessionSummary,
     Position,
     ProviderResult,
 )
@@ -52,6 +55,14 @@ STALE_DATA_WEIGHTS = {
     "active_session_uncertain": 25,
     "delayed_stale": 20,
 }
+
+SESSION_QUESTION_KINDS = frozenset(
+    {
+        PortfolioQuestionKind.PREMARKET,
+        PortfolioQuestionKind.AFTER_HOURS,
+        PortfolioQuestionKind.EXTENDED_HOURS,
+    }
+)
 
 
 def analyze_portfolio_with_router(
@@ -91,6 +102,11 @@ def analyze_portfolio_with_router(
     biggest_risk = _first_positive_ranking(rankings.biggest_loss) or (attention[0] if attention else None)
     strongest = rankings.strongest_technical[0] if rankings.strongest_technical else None
     attention_first = attention[0] if attention else None
+    session_summary = (
+        build_portfolio_session_summary(assessment_tuple, request.kind)
+        if request.kind in SESSION_QUESTION_KINDS
+        else None
+    )
     sections = _portfolio_sections(
         assessments=assessment_tuple,
         rankings=rankings,
@@ -117,6 +133,7 @@ def analyze_portfolio_with_router(
         changed_latest_session="No stored prior portfolio snapshot is available; PI-1 reports current-state rankings only.",
         limitations=tuple(_dedupe(limitations)),
         sections=sections,
+        session_summary=session_summary,
     )
 
 
@@ -137,6 +154,64 @@ def build_portfolio_rankings(
         highest_data_quality_risk=rank_highest_data_quality_risk(items, limit=limit),
         stale_data_risk=rank_stale_data_risk(items, limit=limit),
     )
+
+
+def build_portfolio_session_summary(
+    assessments: Iterable[PortfolioPositionAssessment],
+    requested_kind: PortfolioQuestionKind,
+) -> PortfolioSessionSummary:
+    """Aggregate existing per-symbol extended-hours summaries without deriving new metrics."""
+
+    assessment_tuple = tuple(assessments)
+    items: list[PortfolioSessionItem] = []
+    activity_symbols: list[str] = []
+    abnormal_symbols: list[str] = []
+    limitations: list[str] = []
+
+    for assessment in assessment_tuple:
+        analysis = assessment.analysis
+        extended_hours = analysis.extended_hours if analysis else None
+        if extended_hours is None:
+            limitations.append(f"{assessment.symbol}: extended-hours summary unavailable.")
+            continue
+
+        item = PortfolioSessionItem(
+            symbol=assessment.symbol,
+            premarket_detected=extended_hours.premarket_detected,
+            after_hours_detected=extended_hours.after_hours_detected,
+            regular_detected=extended_hours.regular_detected,
+            overnight_gap_pct=extended_hours.overnight_gap_pct,
+            overnight_support=extended_hours.overnight_support,
+            overnight_resistance=extended_hours.overnight_resistance,
+            abnormal_move=extended_hours.abnormal_move,
+            note=extended_hours.note,
+        )
+        items.append(item)
+        if _item_has_requested_session_activity(item, requested_kind):
+            activity_symbols.append(item.symbol)
+        if item.abnormal_move:
+            abnormal_symbols.append(item.symbol)
+
+    return PortfolioSessionSummary(
+        requested_session=requested_kind.value,
+        holdings_total=len(assessment_tuple),
+        summaries_available=len(items),
+        activity_symbols=tuple(activity_symbols),
+        abnormal_symbols=tuple(abnormal_symbols),
+        items=tuple(items),
+        limitations=tuple(limitations),
+    )
+
+
+def _item_has_requested_session_activity(
+    item: PortfolioSessionItem,
+    requested_kind: PortfolioQuestionKind,
+) -> bool:
+    if requested_kind is PortfolioQuestionKind.PREMARKET:
+        return item.premarket_detected
+    if requested_kind is PortfolioQuestionKind.AFTER_HOURS:
+        return item.after_hours_detected
+    return item.premarket_detected or item.after_hours_detected
 
 
 def _first_positive_ranking(items: tuple[PortfolioRankingItem, ...]) -> PortfolioRankingItem | None:

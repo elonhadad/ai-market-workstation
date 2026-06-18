@@ -9,6 +9,7 @@ from ai_market_workstation.models import (
     PortfolioPositionChangeStatus,
     PortfolioAnalysisResult,
     PortfolioPositionAssessment,
+    PortfolioQuestionKind,
     PortfolioRankingItem,
 )
 from ai_market_workstation.safety import assert_safe_response
@@ -250,6 +251,13 @@ def _text_or_unavailable(value: str | None) -> str:
 
 
 def _portfolio_format_sections(result: PortfolioAnalysisResult) -> dict[str, str]:
+    if result.request.kind in {
+        PortfolioQuestionKind.PREMARKET,
+        PortfolioQuestionKind.AFTER_HOURS,
+        PortfolioQuestionKind.EXTENDED_HOURS,
+    }:
+        return _portfolio_session_format_sections(result)
+
     return {
         "Portfolio summary": result.summary or _section_or_unavailable(result, "Portfolio summary"),
         "Biggest risk": _format_portfolio_risk_lenses(result),
@@ -269,6 +277,126 @@ def _portfolio_format_sections(result: PortfolioAnalysisResult) -> dict[str, str
             "Advisory-only portfolio risk context; this is not an instruction to trade.",
         ),
     }
+
+
+def _portfolio_session_format_sections(result: PortfolioAnalysisResult) -> dict[str, str]:
+    return {
+        "Portfolio session summary": _format_portfolio_session_summary(result),
+        "Detected session activity": _format_detected_session_activity(result),
+        "Abnormal extended-hours flags": _format_abnormal_session_flags(result),
+        "Per-position session table": _format_portfolio_session_table(result),
+        "Session notes": _format_portfolio_session_notes(result),
+        "Data quality and limitations": _format_portfolio_limitations(result),
+        "Confidence": _format_portfolio_confidence(result),
+        "Advisory note": (
+            "Advisory-only current-session context; this is not an instruction to trade. "
+            "Phase A aggregates existing symbol extended-hours fields without adding new move calculations."
+        ),
+    }
+
+
+def _format_portfolio_session_summary(result: PortfolioAnalysisResult) -> str:
+    summary = result.session_summary
+    if summary is None:
+        return "Portfolio session intelligence is unavailable from the current portfolio analysis result."
+
+    session_label = _session_label(summary.requested_session)
+    if summary.summaries_available == 0:
+        return (
+            f"No existing symbol extended-hours summaries were available for {session_label} review "
+            f"across {summary.holdings_total} held positions."
+        )
+
+    text = (
+        f"{session_label.capitalize()} activity was detected for "
+        f"{len(summary.activity_symbols)}/{summary.holdings_total} held positions. "
+        f"Existing extended-hours summaries were available for "
+        f"{summary.summaries_available}/{summary.holdings_total} holdings. "
+        "This report surfaces existing detection, overnight levels, gap fields, and abnormal-move flags only."
+    )
+    if summary.limitations:
+        text += " Missing summaries: " + _join_clean(summary.limitations) + "."
+    return text
+
+
+def _format_detected_session_activity(result: PortfolioAnalysisResult) -> str:
+    summary = result.session_summary
+    if summary is None:
+        return "Unavailable."
+    if not summary.activity_symbols:
+        return f"No holdings have detected {_session_label(summary.requested_session)} activity."
+    return (
+        f"Holdings with detected {_session_label(summary.requested_session)} activity: "
+        + ", ".join(summary.activity_symbols)
+        + "."
+    )
+
+
+def _format_abnormal_session_flags(result: PortfolioAnalysisResult) -> str:
+    summary = result.session_summary
+    if summary is None:
+        return "Unavailable."
+    if not summary.abnormal_symbols:
+        return "No holding is marked abnormal_move by the existing symbol analysis."
+    return "Holdings marked abnormal_move: " + ", ".join(summary.abnormal_symbols) + "."
+
+
+def _format_portfolio_session_table(result: PortfolioAnalysisResult) -> str:
+    summary = result.session_summary
+    if summary is None or not summary.items:
+        return "No per-position extended-hours summaries are available."
+
+    lines = [
+        (
+            "Symbol | Premarket | After-hours | Regular | Overnight gap | "
+            "Overnight support/resistance | abnormal_move"
+        )
+    ]
+    for item in summary.items:
+        lines.append(
+            " | ".join(
+                (
+                    item.symbol,
+                    _yes_no(item.premarket_detected),
+                    _yes_no(item.after_hours_detected),
+                    _yes_no(item.regular_detected),
+                    _pct_or_unavailable(item.overnight_gap_pct),
+                    (
+                        f"{_price_or_unavailable(item.overnight_support)}/"
+                        f"{_price_or_unavailable(item.overnight_resistance)}"
+                    ),
+                    _yes_no(item.abnormal_move),
+                )
+            )
+        )
+    return "\n".join(lines)
+
+
+def _format_portfolio_session_notes(result: PortfolioAnalysisResult) -> str:
+    summary = result.session_summary
+    if summary is None or not summary.items:
+        return "No session notes are available."
+    return "\n".join(f"- {item.symbol}: {item.note}" for item in summary.items)
+
+
+def _session_label(value: str) -> str:
+    if value == PortfolioQuestionKind.AFTER_HOURS.value:
+        return "after-hours"
+    if value == PortfolioQuestionKind.PREMARKET.value:
+        return "premarket"
+    return "extended-hours"
+
+
+def _yes_no(value: bool) -> str:
+    return "yes" if value else "no"
+
+
+def _pct_or_unavailable(value: float | None) -> str:
+    return "unavailable" if value is None else f"{value:+.2f}%"
+
+
+def _price_or_unavailable(value: float | None) -> str:
+    return "unavailable" if value is None else f"{value:.2f}"
 
 
 def _section_or_unavailable(result: PortfolioAnalysisResult, title: str) -> str:

@@ -14,9 +14,11 @@ from ai_market_workstation.models import (  # noqa: E402
     ConfidenceBreakdown,
     CostTier,
     DataStatus,
+    ExtendedHoursSummary,
     Freshness,
     NewsItem,
     PortfolioAnalysisRequest,
+    PortfolioQuestionKind,
     Position,
     ProviderCapability,
     ProviderResult,
@@ -89,6 +91,7 @@ def analysis_result(
     volume_reliable: bool = True,
     news_available: bool = True,
     quote_fallback: bool = False,
+    extended_hours: ExtendedHoursSummary | None = None,
 ) -> AnalysisResult:
     quote_result = ProviderResult(
         provider="ibkr",
@@ -150,6 +153,7 @@ def analysis_result(
         confidence=confidence,
         sections={"Summary": "fixture"},
         technical=technical,
+        extended_hours=extended_hours,
     )
 
 
@@ -220,6 +224,59 @@ class PortfolioAnalyzerTests(unittest.TestCase):
         self.assertEqual(result.biggest_risk.symbol, "MNTS")
         self.assertEqual(result.rankings.biggest_negative_contributor[0].symbol, "MNTS")
         self.assertEqual(result.attention_first.symbol, "RGTI")
+
+    def test_session_question_aggregates_existing_extended_hours_summaries(self) -> None:
+        positions = [
+            position("PRE", market_value=2000, pnl=100, pnl_pct=5),
+            position("REG", market_value=1000, pnl=-50, pnl_pct=-5),
+        ]
+        router = FakeRouter(positions_result(positions))
+        results = {
+            "PRE": analysis_result(
+                "PRE",
+                extended_hours=ExtendedHoursSummary(
+                    premarket_detected=True,
+                    after_hours_detected=False,
+                    regular_detected=False,
+                    overnight_gap_pct=1.25,
+                    overnight_support=98.0,
+                    overnight_resistance=103.0,
+                    abnormal_move=True,
+                    note="premarket activity detected",
+                ),
+            ),
+            "REG": analysis_result(
+                "REG",
+                extended_hours=ExtendedHoursSummary(
+                    premarket_detected=False,
+                    after_hours_detected=False,
+                    regular_detected=True,
+                    overnight_gap_pct=None,
+                    overnight_support=None,
+                    overnight_resistance=None,
+                    abnormal_move=False,
+                    note="regular-session candles detected",
+                ),
+            ),
+        }
+
+        with patch(
+            "ai_market_workstation.portfolio.analyze_with_router",
+            side_effect=lambda request, *_args, **_kwargs: results[request.symbol],
+        ):
+            result = analyze_portfolio_with_router(
+                PortfolioAnalysisRequest(
+                    question="How does the premarket look for my portfolio?",
+                    kind=PortfolioQuestionKind.PREMARKET,
+                ),
+                router,
+            )
+
+        self.assertIsNotNone(result.session_summary)
+        self.assertEqual(result.session_summary.activity_symbols, ("PRE",))
+        self.assertEqual(result.session_summary.abnormal_symbols, ("PRE",))
+        self.assertEqual(result.session_summary.summaries_available, 2)
+        self.assertEqual(result.session_summary.items[0].overnight_gap_pct, 1.25)
 
     def test_missing_data_is_disclosed_and_not_treated_as_zero(self) -> None:
         positions = [position("MISS", market_value=0, pnl=0, pnl_pct=0, concentration=0)]

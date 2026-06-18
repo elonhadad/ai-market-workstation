@@ -18,6 +18,7 @@ from ai_market_workstation.models import (  # noqa: E402
     AnalysisMode,
     CostTier,
     Freshness,
+    PortfolioQuestionKind,
     Position,
     ProviderCapability,
     ProviderResult,
@@ -119,6 +120,21 @@ class InteractionRoutingTests(unittest.TestCase):
         self.assertEqual(plan.intent, InteractionIntent.PORTFOLIO_ANALYSIS)
         self.assertEqual(plan.symbols, ())
 
+    def test_portfolio_session_prompts_route_to_portfolio_analysis(self) -> None:
+        cases = (
+            "How does the premarket look for my portfolio?",
+            "How does after-hours look?",
+            "Any overnight activity?",
+            "Which holdings currently have detected session activity?",
+            "Which portfolio positions are marked abnormal_move?",
+        )
+
+        for query in cases:
+            with self.subTest(query=query):
+                plan = route_query(query)
+                self.assertEqual(plan.intent, InteractionIntent.PORTFOLIO_ANALYSIS)
+                self.assertEqual(plan.symbols, ())
+
     def test_ticker_bearing_portfolio_question_routes_to_symbol_analysis_normally(self) -> None:
         plan = route_query("Has RGTI moved up in risk ranking?")
 
@@ -205,6 +221,18 @@ class InteractionExecutionTests(unittest.TestCase):
     def test_portfolio_request_output_has_no_forbidden_language(self) -> None:
         result = run_interaction("Which position deserves attention first?", providers="mock")
 
+        validate_advisory_text(result.output)
+
+    def test_premarket_portfolio_request_uses_session_output(self) -> None:
+        result = run_interaction("How does the premarket look for my portfolio?", providers="mock")
+
+        self.assertEqual(result.plan.intent, InteractionIntent.PORTFOLIO_ANALYSIS)
+        self.assertIsNotNone(result.portfolio_result)
+        self.assertEqual(result.portfolio_result.request.kind, PortfolioQuestionKind.PREMARKET)
+        self.assertIn("Portfolio session summary", result.output)
+        self.assertIn("Detected session activity", result.output)
+        self.assertIn("Per-position session table", result.output)
+        self.assertNotIn("Biggest risk\n", result.output)
         validate_advisory_text(result.output)
 
     def test_forced_portfolio_question_with_ticker_uses_pi1_output(self) -> None:

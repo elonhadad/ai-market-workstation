@@ -113,6 +113,18 @@ _DEEP_HINTS = (
 _FAST_HINTS = ("quick", "fast", "brief", "summary", "summarize")
 _POSITION_HINTS = ("position", "positions", "portfolio", "holdings")
 _CONTEXT_HINTS = ("this", "it", "move", "breakdown", "bounce", "setup")
+_PORTFOLIO_SESSION_HINTS = (
+    "premarket",
+    "after-hours",
+    "after hours",
+    "extended-hours",
+    "extended hours",
+    "overnight",
+    "outside regular",
+    "session activity",
+    "abnormal_move",
+    "abnormal move",
+)
 _AMBIGUOUS_COMMON_WORD_TICKERS = {"NOW"}
 _RAW_POSITIONS_HINTS = (
     "check my positions",
@@ -402,6 +414,8 @@ def _looks_like_raw_positions_request(lowered_query: str) -> bool:
 def _looks_like_portfolio_analysis_request(lowered_query: str) -> bool:
     if "can i buy" in lowered_query:
         return False
+    if any(hint in lowered_query for hint in _PORTFOLIO_SESSION_HINTS):
+        return True
     if "what changed since yesterday" in lowered_query:
         return True
     if "biggest risk" in lowered_query:
@@ -424,6 +438,23 @@ def _looks_like_portfolio_analysis_request(lowered_query: str) -> bool:
 
 
 def _portfolio_question_kind(lowered_query: str) -> PortfolioQuestionKind:
+    if "premarket" in lowered_query:
+        return PortfolioQuestionKind.PREMARKET
+    if "after-hours" in lowered_query or "after hours" in lowered_query:
+        return PortfolioQuestionKind.AFTER_HOURS
+    if any(
+        hint in lowered_query
+        for hint in (
+            "extended-hours",
+            "extended hours",
+            "overnight",
+            "outside regular",
+            "session activity",
+            "abnormal_move",
+            "abnormal move",
+        )
+    ):
+        return PortfolioQuestionKind.EXTENDED_HOURS
     if "what changed" in lowered_query or "since yesterday" in lowered_query:
         return PortfolioQuestionKind.CHANGES
     if "attention" in lowered_query:

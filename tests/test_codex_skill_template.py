@@ -26,6 +26,14 @@ class CodexSkillTemplateTests(unittest.TestCase):
         self.assertIn("writes only to the\n  local SQLite history DB", text)
         self.assertIn('portfolio_change_briefing` with `baseline="previous"', text)
 
+    def test_portfolio_session_prompts_use_portfolio_briefing(self) -> None:
+        text = TEMPLATE.read_text()
+
+        self.assertIn("premarket, after-hours", text)
+        self.assertIn("How does the premarket look for my portfolio?", text)
+        self.assertIn("Which holdings have after-hours activity?", text)
+        self.assertIn("call `portfolio_briefing` with the user's question", text)
+
     def test_rank_movement_requires_snapshot_evidence(self) -> None:
         text = TEMPLATE.read_text().lower()
 

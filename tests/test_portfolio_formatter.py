@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import replace
 import sys
 import unittest
 from pathlib import Path
@@ -13,6 +14,9 @@ from ai_market_workstation.models import (  # noqa: E402
     PortfolioAnalysisResult,
     PortfolioConfidenceBreakdown,
     PortfolioPositionAssessment,
+    PortfolioQuestionKind,
+    PortfolioSessionItem,
+    PortfolioSessionSummary,
 )
 from ai_market_workstation.portfolio import (  # noqa: E402
     PNL_SOURCE_BROKER,
@@ -200,6 +204,51 @@ def risk_lens_result() -> PortfolioAnalysisResult:
     )
 
 
+def session_portfolio_result(kind: PortfolioQuestionKind = PortfolioQuestionKind.PREMARKET) -> PortfolioAnalysisResult:
+    result = portfolio_result()
+    items = (
+        PortfolioSessionItem(
+            symbol="BROK",
+            premarket_detected=True,
+            after_hours_detected=False,
+            regular_detected=False,
+            overnight_gap_pct=1.25,
+            overnight_support=98.0,
+            overnight_resistance=103.0,
+            abnormal_move=True,
+            note="premarket activity detected; overnight gap +1.25%; overnight move is abnormal",
+        ),
+        PortfolioSessionItem(
+            symbol="EST",
+            premarket_detected=False,
+            after_hours_detected=True,
+            regular_detected=True,
+            overnight_gap_pct=-0.75,
+            overnight_support=94.0,
+            overnight_resistance=101.0,
+            abnormal_move=False,
+            note="after-hours activity detected; regular-session candles detected",
+        ),
+    )
+    activity_symbols = ("BROK",) if kind is PortfolioQuestionKind.PREMARKET else ("EST",)
+    if kind is PortfolioQuestionKind.EXTENDED_HOURS:
+        activity_symbols = ("BROK", "EST")
+    summary = PortfolioSessionSummary(
+        requested_session=kind.value,
+        holdings_total=3,
+        summaries_available=2,
+        activity_symbols=activity_symbols,
+        abnormal_symbols=("BROK",),
+        items=items,
+        limitations=("MISS: extended-hours summary unavailable.",),
+    )
+    return replace(
+        result,
+        request=PortfolioAnalysisRequest(question="portfolio session", kind=kind, mode=AnalysisMode.DEEP),
+        session_summary=summary,
+    )
+
+
 def section_body(output: str, title: str) -> str:
     return output.split(f"{title}\n", 1)[1].split("\n\n", 1)[0]
 
@@ -271,6 +320,25 @@ class PortfolioFormatterTests(unittest.TestCase):
         self.assertIn("Biggest negative contributor: MNTS", output)
         self.assertIn("- Biggest portfolio damage: MNTS", output)
         self.assertIn("- Biggest negative contributor: MNTS", output)
+
+    def test_premarket_question_formats_existing_portfolio_session_fields(self) -> None:
+        output = format_portfolio_analysis(session_portfolio_result())
+
+        self.assertIn("Portfolio session summary\n", output)
+        self.assertIn("Premarket activity was detected for 1/3 held positions", output)
+        self.assertIn("Holdings with detected premarket activity: BROK", output)
+        self.assertIn("Holdings marked abnormal_move: BROK", output)
+        self.assertIn("BROK | yes | no | no | +1.25% | 98.00/103.00 | yes", output)
+        self.assertIn("EST | no | yes | yes | -0.75% | 94.00/101.00 | no", output)
+        self.assertIn("premarket activity detected", output)
+        self.assertNotIn("Biggest risk\n", output)
+
+    def test_after_hours_question_filters_detected_activity_without_recomputing_fields(self) -> None:
+        output = format_portfolio_analysis(session_portfolio_result(PortfolioQuestionKind.AFTER_HOURS))
+
+        self.assertIn("After-hours activity was detected for 1/3 held positions", output)
+        self.assertIn("Holdings with detected after-hours activity: EST", output)
+        self.assertIn("Holdings marked abnormal_move: BROK", output)
 
     def test_output_has_no_forbidden_language(self) -> None:
         output = format_portfolio_analysis(portfolio_result())

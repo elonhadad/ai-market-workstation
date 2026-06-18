@@ -50,9 +50,10 @@ Is this breakdown dangerous or noise? context_symbol=INTC
 ### `portfolio_briefing(question?)`
 
 Use for portfolio-level risk, ranking, strength, weakness, attention-first,
-support-proximity, and latest-session context questions. This tool delegates to
-the existing `ask` interaction flow, which routes portfolio-level prompts to the
-PI-1 portfolio analyzer.
+support-proximity, premarket, after-hours, extended-hours activity, and
+latest-session context questions. This tool delegates to the existing `ask`
+interaction flow, which routes portfolio-level prompts to the PI-1 portfolio
+analyzer.
 
 If `question` is omitted, the MCP server uses:
 
@@ -67,6 +68,8 @@ What is my biggest risk right now?
 Should I worry about my positions?
 Which holding is closest to support?
 Rank my holdings by risk
+How does the premarket look for my portfolio?
+Which holdings have after-hours activity?
 What changed since yesterday?
 ```
 

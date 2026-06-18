@@ -17,7 +17,8 @@ from model memory.
 Use the `ai_market_workstation` MCP server tools:
 
 - `portfolio_briefing(question?)` for portfolio-level risk, ranking, strength,
-  weakness, attention-first, support-proximity, and latest-session questions.
+  weakness, attention-first, support-proximity, premarket, after-hours,
+  extended-hours activity, and latest-session questions.
   Use this tool for portfolio risk/ranking/change/support prompts even when the
   prompt mentions one or more ticker symbols, unless the user is asking for
   stored history or rank movement across snapshots.
@@ -85,6 +86,14 @@ Action: call `ask_market` with `question="What about DRAM today?"`.
 User: `Should I worry about my positions?`
 
 Action: call `portfolio_briefing` with `question="Should I worry about my positions?"`.
+
+User: `How does the premarket look for my portfolio?`
+
+Action: call `portfolio_briefing` with the user's question.
+
+User: `Which holdings have after-hours activity?`
+
+Action: call `portfolio_briefing` with the user's question.
 
 User: `Check my positions`
 
