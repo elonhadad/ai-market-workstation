@@ -51,17 +51,55 @@ class Phase4IntelligenceTests(unittest.TestCase):
         self.assertGreaterEqual(summary.average_relevance, 80)
         self.assertGreater(summary.confidence_impact, 0)
 
-    def test_extended_hours_detects_abnormal_gap(self) -> None:
+    def test_extended_hours_calculates_current_premarket_movement(self) -> None:
         summary = analyze_extended_hours(
             [
-                Candle("INTC", "5 mins", "2026-05-12T04:00:00-04:00", 105, 106, 104, 105, 1000, True),
+                Candle("INTC", "5 mins", "2026-05-12T04:05:00-04:00", 101, 106, 100, 105, 1000, True),
+                Candle("INTC", "5 mins", "2026-05-12T04:00:00-04:00", 100, 102, 99, 101, 1000, True),
                 Candle("INTC", "5 mins", "2026-05-12T09:30:00-04:00", 100, 101, 99, 100, 5000, True),
-            ]
+            ],
+            prior_session_comparison_close=100,
         )
         self.assertTrue(summary.premarket_detected)
         self.assertTrue(summary.regular_detected)
         self.assertTrue(summary.abnormal_move)
+        self.assertEqual(summary.prior_session_comparison_close, 100)
+        self.assertEqual(summary.premarket_price, 105)
+        self.assertEqual(summary.premarket_price_timestamp, "2026-05-12T04:05:00-04:00")
+        self.assertAlmostEqual(summary.premarket_change_pct or 0, 5.0)
+        self.assertAlmostEqual(summary.overnight_gap_pct or 0, 0.0)
         self.assertIsNotNone(summary.overnight_support)
+
+    def test_extended_hours_missing_comparison_close_is_unavailable_not_flat(self) -> None:
+        summary = analyze_extended_hours(
+            [
+                Candle("INTC", "5 mins", "2026-05-12T04:00:00-04:00", 100, 102, 99, 101, 1000, True),
+                Candle("INTC", "5 mins", "2026-05-12T04:05:00-04:00", 101, 103, 100, 102, 1000, True),
+            ]
+        )
+
+        self.assertTrue(summary.premarket_detected)
+        self.assertEqual(summary.premarket_price, 102)
+        self.assertIsNone(summary.prior_session_comparison_close)
+        self.assertIsNone(summary.premarket_change_pct)
+        self.assertIsNone(summary.overnight_gap_pct)
+        self.assertFalse(summary.abnormal_move)
+        self.assertIn("unavailable", summary.note)
+        self.assertNotIn("+0.00%", summary.note)
+
+    def test_extended_hours_uses_latest_premarket_market_date(self) -> None:
+        summary = analyze_extended_hours(
+            [
+                Candle("INTC", "5 mins", "2026-05-11T09:00:00-04:00", 90, 91, 89, 90, 1000, True),
+                Candle("INTC", "5 mins", "2026-05-12T09:10:00-04:00", 102, 104, 101, 103, 1000, True),
+                Candle("INTC", "5 mins", "2026-05-12T09:00:00-04:00", 100, 103, 99, 101, 1000, True),
+            ],
+            prior_session_comparison_close=100,
+        )
+
+        self.assertEqual(summary.premarket_price, 103)
+        self.assertEqual(summary.premarket_price_timestamp, "2026-05-12T09:10:00-04:00")
+        self.assertAlmostEqual(summary.premarket_change_pct or 0, 3.0)
 
     def test_analysis_includes_sector_contradiction_and_news_explanation(self) -> None:
         result = analyze_with_mocks(AnalysisRequest("INTC", AnalysisMode.DEEP))

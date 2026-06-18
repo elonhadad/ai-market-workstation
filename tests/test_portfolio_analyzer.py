@@ -20,6 +20,7 @@ from ai_market_workstation.models import (  # noqa: E402
     PortfolioAnalysisRequest,
     PortfolioQuestionKind,
     Position,
+    PriorSessionComparisonCloseSource,
     ProviderCapability,
     ProviderResult,
     Quote,
@@ -66,10 +67,11 @@ def position(
     pnl: float,
     pnl_pct: float,
     concentration: float = 5.0,
+    quantity: float = 10,
 ) -> Position:
     return Position(
         symbol=symbol,
-        quantity=10,
+        quantity=quantity,
         average_cost=50,
         market_value=market_value,
         unrealized_pnl=pnl,
@@ -92,11 +94,29 @@ def analysis_result(
     news_available: bool = True,
     quote_fallback: bool = False,
     extended_hours: ExtendedHoursSummary | None = None,
+    prior_session_comparison_close: float | None = None,
+    prior_session_comparison_close_semantics: str | None = None,
+    actual_market_data_type: int | None = 3,
 ) -> AnalysisResult:
     quote_result = ProviderResult(
         provider="ibkr",
         capability=ProviderCapability.QUOTE,
-        data=Quote(symbol, price, "2026-06-13T17:30:00+00:00", volume=1000),
+        data=Quote(
+            symbol,
+            price,
+            "2026-06-13T17:30:00+00:00",
+            volume=1000,
+            prior_session_comparison_close=prior_session_comparison_close,
+            prior_session_comparison_close_source=(
+                PriorSessionComparisonCloseSource(
+                    source="ibkr_tick_close",
+                    actual_market_data_type=actual_market_data_type,
+                )
+                if prior_session_comparison_close is not None
+                else None
+            ),
+            prior_session_comparison_close_semantics=prior_session_comparison_close_semantics,
+        ),
         timestamp="2026-06-13T17:30:00+00:00",
         freshness=freshness,
         latency_ms=1,
@@ -234,6 +254,8 @@ class PortfolioAnalyzerTests(unittest.TestCase):
         results = {
             "PRE": analysis_result(
                 "PRE",
+                prior_session_comparison_close=100.0,
+                prior_session_comparison_close_semantics="delayed_close_adjustment_semantics_uncertain",
                 extended_hours=ExtendedHoursSummary(
                     premarket_detected=True,
                     after_hours_detected=False,
@@ -242,20 +264,31 @@ class PortfolioAnalyzerTests(unittest.TestCase):
                     overnight_support=98.0,
                     overnight_resistance=103.0,
                     abnormal_move=True,
-                    note="premarket activity detected",
+                    note="premarket activity detected; premarket change vs prior-session comparison close +2.00%",
+                    prior_session_comparison_close=100.0,
+                    premarket_price=102.0,
+                    premarket_price_timestamp="2026-06-13T12:00:00+00:00",
+                    premarket_change_pct=2.0,
                 ),
             ),
             "REG": analysis_result(
                 "REG",
+                prior_session_comparison_close=100.0,
+                prior_session_comparison_close_semantics="adjusted_for_splits_and_dividends",
+                actual_market_data_type=1,
                 extended_hours=ExtendedHoursSummary(
-                    premarket_detected=False,
+                    premarket_detected=True,
                     after_hours_detected=False,
-                    regular_detected=True,
+                    regular_detected=False,
                     overnight_gap_pct=None,
-                    overnight_support=None,
-                    overnight_resistance=None,
+                    overnight_support=98.0,
+                    overnight_resistance=100.0,
                     abnormal_move=False,
-                    note="regular-session candles detected",
+                    note="premarket activity detected; premarket change vs prior-session comparison close -1.00%",
+                    prior_session_comparison_close=100.0,
+                    premarket_price=99.0,
+                    premarket_price_timestamp="2026-06-13T12:00:00+00:00",
+                    premarket_change_pct=-1.0,
                 ),
             ),
         }
@@ -273,10 +306,123 @@ class PortfolioAnalyzerTests(unittest.TestCase):
             )
 
         self.assertIsNotNone(result.session_summary)
-        self.assertEqual(result.session_summary.activity_symbols, ("PRE",))
+        self.assertEqual(result.session_summary.activity_symbols, ("PRE", "REG"))
         self.assertEqual(result.session_summary.abnormal_symbols, ("PRE",))
         self.assertEqual(result.session_summary.summaries_available, 2)
         self.assertEqual(result.session_summary.items[0].overnight_gap_pct, 1.25)
+        self.assertEqual(result.session_summary.biggest_premarket_gainer.symbol, "PRE")
+        self.assertEqual(result.session_summary.biggest_premarket_loser.symbol, "REG")
+        self.assertAlmostEqual(result.session_summary.weighted_premarket_move_pct or 0, 0.5)
+        self.assertEqual(result.session_summary.weighted_positions_count, 2)
+        self.assertAlmostEqual(result.session_summary.weighted_market_value_coverage_pct or 0, 100.0)
+
+    def test_premarket_weighting_uses_direction_and_excludes_missing_baselines(self) -> None:
+        positions = [
+            position("LONG", market_value=1000, pnl=0, pnl_pct=0, quantity=10),
+            position("SHORT", market_value=500, pnl=0, pnl_pct=0, quantity=-5),
+            position("MISS", market_value=500, pnl=0, pnl_pct=0, quantity=10),
+            position("ZERO", market_value=0, pnl=0, pnl_pct=0, quantity=0),
+        ]
+        router = FakeRouter(positions_result(positions))
+        results = {
+            "LONG": analysis_result(
+                "LONG",
+                prior_session_comparison_close=100.0,
+                prior_session_comparison_close_semantics="adjusted_for_splits_and_dividends",
+                actual_market_data_type=1,
+                extended_hours=ExtendedHoursSummary(
+                    True,
+                    False,
+                    False,
+                    0.0,
+                    99.0,
+                    103.0,
+                    True,
+                    "premarket change vs prior-session comparison close +2.00%",
+                    100.0,
+                    102.0,
+                    "2026-06-13T12:00:00+00:00",
+                    2.0,
+                ),
+            ),
+            "SHORT": analysis_result(
+                "SHORT",
+                prior_session_comparison_close=100.0,
+                prior_session_comparison_close_semantics="adjusted_for_splits_and_dividends",
+                actual_market_data_type=1,
+                extended_hours=ExtendedHoursSummary(
+                    True,
+                    False,
+                    False,
+                    0.0,
+                    99.0,
+                    104.0,
+                    True,
+                    "premarket change vs prior-session comparison close +3.00%",
+                    100.0,
+                    103.0,
+                    "2026-06-13T12:00:00+00:00",
+                    3.0,
+                ),
+            ),
+            "MISS": analysis_result(
+                "MISS",
+                extended_hours=ExtendedHoursSummary(
+                    True,
+                    False,
+                    False,
+                    None,
+                    98.0,
+                    102.0,
+                    False,
+                    "premarket change vs prior-session comparison close unavailable",
+                    None,
+                    101.0,
+                    "2026-06-13T12:00:00+00:00",
+                    None,
+                ),
+            ),
+            "ZERO": analysis_result(
+                "ZERO",
+                prior_session_comparison_close=100.0,
+                prior_session_comparison_close_semantics="adjusted_for_splits_and_dividends",
+                actual_market_data_type=1,
+                extended_hours=ExtendedHoursSummary(
+                    True,
+                    False,
+                    False,
+                    0.0,
+                    99.0,
+                    111.0,
+                    True,
+                    "premarket change vs prior-session comparison close +10.00%",
+                    100.0,
+                    110.0,
+                    "2026-06-13T12:00:00+00:00",
+                    10.0,
+                ),
+            ),
+        }
+
+        with patch(
+            "ai_market_workstation.portfolio.analyze_with_router",
+            side_effect=lambda request, *_args, **_kwargs: results[request.symbol],
+        ):
+            result = analyze_portfolio_with_router(
+                PortfolioAnalysisRequest(
+                    question="How does the premarket look for my portfolio?",
+                    kind=PortfolioQuestionKind.PREMARKET,
+                ),
+                router,
+            )
+
+        summary = result.session_summary
+        self.assertEqual(summary.weighted_positions_count, 2)
+        self.assertAlmostEqual(summary.weighted_premarket_move_pct or 0, 1 / 3)
+        self.assertAlmostEqual(summary.weighted_market_value_coverage_pct or 0, 75.0)
+        self.assertEqual(summary.biggest_premarket_gainer.symbol, "SHORT")
+        self.assertIsNone(summary.biggest_premarket_loser)
+        self.assertTrue(any("MISS" in limitation for limitation in summary.limitations))
 
     def test_missing_data_is_disclosed_and_not_treated_as_zero(self) -> None:
         positions = [position("MISS", market_value=0, pnl=0, pnl_pct=0, concentration=0)]

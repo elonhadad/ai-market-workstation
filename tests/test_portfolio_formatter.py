@@ -17,6 +17,7 @@ from ai_market_workstation.models import (  # noqa: E402
     PortfolioQuestionKind,
     PortfolioSessionItem,
     PortfolioSessionSummary,
+    PriorSessionComparisonCloseSource,
 )
 from ai_market_workstation.portfolio import (  # noqa: E402
     PNL_SOURCE_BROKER,
@@ -216,7 +217,19 @@ def session_portfolio_result(kind: PortfolioQuestionKind = PortfolioQuestionKind
             overnight_support=98.0,
             overnight_resistance=103.0,
             abnormal_move=True,
-            note="premarket activity detected; overnight gap +1.25%; overnight move is abnormal",
+            note=(
+                "premarket activity detected; premarket change vs prior-session comparison close "
+                "+2.25%; overnight gap +0.50%; premarket move is abnormal"
+            ),
+            prior_session_comparison_close=100.0,
+            prior_session_comparison_close_source=PriorSessionComparisonCloseSource(
+                source="ibkr_tick_close",
+                actual_market_data_type=3,
+            ),
+            prior_session_comparison_close_semantics="delayed_close_adjustment_semantics_uncertain",
+            premarket_price=102.25,
+            premarket_price_timestamp="2026-06-14T06:15:00+00:00",
+            premarket_change_pct=2.25,
         ),
         PortfolioSessionItem(
             symbol="EST",
@@ -241,6 +254,11 @@ def session_portfolio_result(kind: PortfolioQuestionKind = PortfolioQuestionKind
         abnormal_symbols=("BROK",),
         items=items,
         limitations=("MISS: extended-hours summary unavailable.",),
+        biggest_premarket_gainer=items[0],
+        biggest_premarket_loser=None,
+        weighted_premarket_move_pct=2.25,
+        weighted_positions_count=1,
+        weighted_market_value_coverage_pct=71.428,
     )
     return replace(
         result,
@@ -321,16 +339,38 @@ class PortfolioFormatterTests(unittest.TestCase):
         self.assertIn("- Biggest portfolio damage: MNTS", output)
         self.assertIn("- Biggest negative contributor: MNTS", output)
 
-    def test_premarket_question_formats_existing_portfolio_session_fields(self) -> None:
+    def test_premarket_question_formats_true_portfolio_movement(self) -> None:
         output = format_portfolio_analysis(session_portfolio_result())
 
         self.assertIn("Portfolio session summary\n", output)
-        self.assertIn("Premarket activity was detected for 1/3 held positions", output)
+        self.assertIn(
+            "Premarket movement versus a prior-session comparison close is available for 1/3 held positions",
+            output,
+        )
+        self.assertIn("Biggest covered gainer: BROK +2.25%", output)
+        self.assertIn(
+            "No covered holding is negative premarket versus its prior-session comparison close",
+            output,
+        )
+        self.assertIn(
+            "Covered portfolio premarket move vs prior-session comparison close: +2.25% across 1/3 holdings",
+            output,
+        )
         self.assertIn("Holdings with detected premarket activity: BROK", output)
         self.assertIn("Holdings marked abnormal_move: BROK", output)
-        self.assertIn("BROK | yes | no | no | +1.25% | 98.00/103.00 | yes", output)
-        self.assertIn("EST | no | yes | yes | -0.75% | 94.00/101.00 | no", output)
+        self.assertIn(
+            "BROK | 100.00 | 102.25 | +2.25% | 2026-06-14 09:15:00 IDT | "
+            "ibkr_tick_close, actual mode delayed; delayed_close_adjustment_semantics_uncertain | "
+            "98.00/103.00 | yes",
+            output,
+        )
+        self.assertIn(
+            "EST | unavailable | unavailable | unavailable | unavailable | unavailable | "
+            "94.00/101.00 | no",
+            output,
+        )
         self.assertIn("premarket activity detected", output)
+        self.assertNotIn("Premarket change vs prior-session comparison close: +0.00%", output)
         self.assertNotIn("Biggest risk\n", output)
 
     def test_after_hours_question_filters_detected_activity_without_recomputing_fields(self) -> None:

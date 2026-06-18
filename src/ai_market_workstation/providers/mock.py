@@ -13,6 +13,7 @@ from ai_market_workstation.models import (
     Freshness,
     NewsItem,
     Position,
+    PriorSessionComparisonCloseSource,
     ProviderCapability,
     ProviderResult,
     Quote,
@@ -21,23 +22,51 @@ from ai_market_workstation.models import (
 NOW = "2026-05-12T14:30:00Z"
 
 
+def _mock_quote(
+    symbol: str,
+    *,
+    last: float,
+    prior_session_comparison_close: float,
+    volume: int,
+    extended_hours_available: bool = False,
+) -> Quote:
+    return Quote(
+        symbol=symbol,
+        last=last,
+        timestamp=NOW,
+        volume=volume,
+        extended_hours_available=extended_hours_available,
+        prior_session_comparison_close=prior_session_comparison_close,
+        prior_session_comparison_close_source=PriorSessionComparisonCloseSource(
+            source="mock_prior_session_comparison_close"
+        ),
+        prior_session_comparison_close_semantics="fixture_semantics",
+    )
+
+
 MOCK_QUOTES: dict[str, Quote] = {
-    "INTC": Quote("INTC", last=35.20, timestamp=NOW, volume=18_400_000, extended_hours_available=True),
-    "MU": Quote("MU", last=101.40, timestamp=NOW, volume=9_800_000, extended_hours_available=False),
-    "PYPL": Quote("PYPL", last=65.10, timestamp=NOW, volume=7_200_000, extended_hours_available=False),
-    "AMD": Quote("AMD", last=164.20, timestamp=NOW, volume=38_000_000, extended_hours_available=False),
-    "NVDA": Quote("NVDA", last=121.40, timestamp=NOW, volume=44_000_000, extended_hours_available=False),
-    "SOXX": Quote("SOXX", last=238.10, timestamp=NOW, volume=3_200_000, extended_hours_available=False),
-    "SMH": Quote("SMH", last=252.40, timestamp=NOW, volume=7_500_000, extended_hours_available=False),
-    "DRAM": Quote("DRAM", last=47.60, timestamp=NOW, volume=2_200_000, extended_hours_available=False),
-    "IREN": Quote("IREN", last=58.20, timestamp=NOW, volume=12_000_000, extended_hours_available=False),
-    "SNDK": Quote("SNDK", last=71.80, timestamp=NOW, volume=4_300_000, extended_hours_available=False),
-    "CLSK": Quote("CLSK", last=12.40, timestamp=NOW, volume=8_400_000, extended_hours_available=False),
-    "MARA": Quote("MARA", last=18.60, timestamp=NOW, volume=24_000_000, extended_hours_available=False),
-    "RIOT": Quote("RIOT", last=10.30, timestamp=NOW, volume=13_500_000, extended_hours_available=False),
-    "CORZ": Quote("CORZ", last=15.50, timestamp=NOW, volume=5_500_000, extended_hours_available=False),
-    "IBIT": Quote("IBIT", last=61.50, timestamp=NOW, volume=30_000_000, extended_hours_available=False),
-    "WGMI": Quote("WGMI", last=31.20, timestamp=NOW, volume=1_300_000, extended_hours_available=False),
+    "INTC": _mock_quote(
+        "INTC",
+        last=35.20,
+        prior_session_comparison_close=38.00,
+        volume=18_400_000,
+        extended_hours_available=True,
+    ),
+    "MU": _mock_quote("MU", last=101.40, prior_session_comparison_close=105.50, volume=9_800_000),
+    "PYPL": _mock_quote("PYPL", last=65.10, prior_session_comparison_close=62.40, volume=7_200_000),
+    "AMD": _mock_quote("AMD", last=164.20, prior_session_comparison_close=170.00, volume=38_000_000),
+    "NVDA": _mock_quote("NVDA", last=121.40, prior_session_comparison_close=124.50, volume=44_000_000),
+    "SOXX": _mock_quote("SOXX", last=238.10, prior_session_comparison_close=244.00, volume=3_200_000),
+    "SMH": _mock_quote("SMH", last=252.40, prior_session_comparison_close=258.00, volume=7_500_000),
+    "DRAM": _mock_quote("DRAM", last=47.60, prior_session_comparison_close=50.00, volume=2_200_000),
+    "IREN": _mock_quote("IREN", last=58.20, prior_session_comparison_close=55.00, volume=12_000_000),
+    "SNDK": _mock_quote("SNDK", last=71.80, prior_session_comparison_close=74.00, volume=4_300_000),
+    "CLSK": _mock_quote("CLSK", last=12.40, prior_session_comparison_close=12.00, volume=8_400_000),
+    "MARA": _mock_quote("MARA", last=18.60, prior_session_comparison_close=18.00, volume=24_000_000),
+    "RIOT": _mock_quote("RIOT", last=10.30, prior_session_comparison_close=10.00, volume=13_500_000),
+    "CORZ": _mock_quote("CORZ", last=15.50, prior_session_comparison_close=15.00, volume=5_500_000),
+    "IBIT": _mock_quote("IBIT", last=61.50, prior_session_comparison_close=60.00, volume=30_000_000),
+    "WGMI": _mock_quote("WGMI", last=31.20, prior_session_comparison_close=30.00, volume=1_300_000),
 }
 
 MOCK_POSITIONS: dict[str, Position] = {

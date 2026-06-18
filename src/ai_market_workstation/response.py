@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from ai_market_workstation.market_session import format_israel_time
 from ai_market_workstation.models import (
     AnalysisResult,
     Freshness,
@@ -280,6 +281,12 @@ def _portfolio_format_sections(result: PortfolioAnalysisResult) -> dict[str, str
 
 
 def _portfolio_session_format_sections(result: PortfolioAnalysisResult) -> dict[str, str]:
+    advisory_note = "Advisory-only current-session context; this is not an instruction to trade."
+    if result.request.kind is PortfolioQuestionKind.PREMARKET:
+        advisory_note += (
+            " Premarket movement is measured against provider-supplied prior-session comparison closes, "
+            "which are not guaranteed to be literal raw final RTH trades."
+        )
     return {
         "Portfolio session summary": _format_portfolio_session_summary(result),
         "Detected session activity": _format_detected_session_activity(result),
@@ -288,10 +295,7 @@ def _portfolio_session_format_sections(result: PortfolioAnalysisResult) -> dict[
         "Session notes": _format_portfolio_session_notes(result),
         "Data quality and limitations": _format_portfolio_limitations(result),
         "Confidence": _format_portfolio_confidence(result),
-        "Advisory note": (
-            "Advisory-only current-session context; this is not an instruction to trade. "
-            "Phase A aggregates existing symbol extended-hours fields without adding new move calculations."
-        ),
+        "Advisory note": advisory_note,
     }
 
 
@@ -306,6 +310,52 @@ def _format_portfolio_session_summary(result: PortfolioAnalysisResult) -> str:
             f"No existing symbol extended-hours summaries were available for {session_label} review "
             f"across {summary.holdings_total} held positions."
         )
+
+    if result.request.kind is PortfolioQuestionKind.PREMARKET:
+        movement_count = summary.weighted_positions_count
+        parts = [
+            "Premarket movement versus a prior-session comparison close is available for "
+            f"{movement_count}/{summary.holdings_total} held positions."
+        ]
+        if summary.biggest_premarket_gainer is None:
+            parts.append(
+                "No covered holding is positive premarket versus its prior-session comparison close."
+            )
+        else:
+            parts.append(
+                f"Biggest covered gainer: {summary.biggest_premarket_gainer.symbol} "
+                f"{_pct_or_unavailable(summary.biggest_premarket_gainer.premarket_change_pct)}."
+            )
+        if summary.biggest_premarket_loser is None:
+            parts.append(
+                "No covered holding is negative premarket versus its prior-session comparison close."
+            )
+        else:
+            parts.append(
+                f"Biggest covered loser: {summary.biggest_premarket_loser.symbol} "
+                f"{_pct_or_unavailable(summary.biggest_premarket_loser.premarket_change_pct)}."
+            )
+        move_label = (
+            "Portfolio premarket move"
+            if movement_count == summary.holdings_total
+            else "Covered portfolio premarket move"
+        )
+        if summary.weighted_premarket_move_pct is None:
+            parts.append(f"{move_label} vs prior-session comparison close: unavailable.")
+        else:
+            coverage = ""
+            if summary.weighted_market_value_coverage_pct is not None:
+                coverage = (
+                    f" ({summary.weighted_market_value_coverage_pct:.0f}% of available broker market value)"
+                )
+            parts.append(
+                f"{move_label} vs prior-session comparison close: "
+                f"{_pct_or_unavailable(summary.weighted_premarket_move_pct)} across "
+                f"{movement_count}/{summary.holdings_total} holdings{coverage}."
+            )
+        if summary.limitations:
+            parts.append("Movement limitations: " + _join_clean(summary.limitations) + ".")
+        return " ".join(parts)
 
     text = (
         f"{session_label.capitalize()} activity was detected for "
@@ -345,6 +395,38 @@ def _format_portfolio_session_table(result: PortfolioAnalysisResult) -> str:
     summary = result.session_summary
     if summary is None or not summary.items:
         return "No per-position extended-hours summaries are available."
+
+    if result.request.kind is PortfolioQuestionKind.PREMARKET:
+        lines = [
+            (
+                "Symbol | Prior-session comparison close | Premarket price | "
+                "Premarket change vs prior-session comparison close | Premarket as of | "
+                "Baseline source/semantics | Premarket range | abnormal_move"
+            )
+        ]
+        for item in summary.items:
+            lines.append(
+                " | ".join(
+                    (
+                        item.symbol,
+                        _price_or_unavailable(item.prior_session_comparison_close),
+                        _price_or_unavailable(item.premarket_price),
+                        _pct_or_unavailable(item.premarket_change_pct),
+                        (
+                            format_israel_time(item.premarket_price_timestamp)
+                            if item.premarket_price_timestamp
+                            else "unavailable"
+                        ),
+                        _comparison_close_provenance(item),
+                        (
+                            f"{_price_or_unavailable(item.overnight_support)}/"
+                            f"{_price_or_unavailable(item.overnight_resistance)}"
+                        ),
+                        _yes_no(item.abnormal_move),
+                    )
+                )
+            )
+        return "\n".join(lines)
 
     lines = [
         (
@@ -397,6 +479,26 @@ def _pct_or_unavailable(value: float | None) -> str:
 
 def _price_or_unavailable(value: float | None) -> str:
     return "unavailable" if value is None else f"{value:.2f}"
+
+
+def _comparison_close_provenance(item) -> str:
+    source = item.prior_session_comparison_close_source
+    semantics = item.prior_session_comparison_close_semantics
+    if source is None or semantics is None:
+        return "unavailable"
+    mode = ""
+    if source.actual_market_data_type is not None:
+        mode = f", actual mode {_market_data_type_label(source.actual_market_data_type)}"
+    return f"{source.source}{mode}; {semantics}"
+
+
+def _market_data_type_label(value: int) -> str:
+    return {
+        1: "live",
+        2: "frozen",
+        3: "delayed",
+        4: "delayed frozen",
+    }.get(value, str(value))
 
 
 def _section_or_unavailable(result: PortfolioAnalysisResult, title: str) -> str:

@@ -46,6 +46,9 @@ DATA_QUALITY_WEIGHTS = {
     "missing_volume": 10,
     "delayed_price": 8,
     "missing_extended_hours": 8,
+    "missing_premarket_comparison_close": 20,
+    "uncertain_comparison_close_semantics": 8,
+    "mixed_premarket_sources": 12,
 }
 
 STALE_DATA_WEIGHTS = {
@@ -91,14 +94,18 @@ def analyze_portfolio_with_router(
             memory_store=memory_store,
         )
         analyses.append(analysis)
-        assessment = _assessment_from_analysis(position, analysis)
+        assessment = _assessment_from_analysis(
+            position,
+            analysis,
+            include_premarket_quality=request.kind is PortfolioQuestionKind.PREMARKET,
+        )
         assessments.append(assessment)
         limitations.extend(assessment.limitations)
 
     assessment_tuple = tuple(assessments)
     rankings = build_portfolio_rankings(assessment_tuple)
     attention = rank_attention_first(assessment_tuple)
-    confidence = _portfolio_confidence(positions_result, assessment_tuple)
+    confidence = _portfolio_confidence(positions_result, assessment_tuple, request.kind)
     biggest_risk = _first_positive_ranking(rankings.biggest_loss) or (attention[0] if attention else None)
     strongest = rankings.strongest_technical[0] if rankings.strongest_technical else None
     attention_first = attention[0] if attention else None
@@ -160,7 +167,7 @@ def build_portfolio_session_summary(
     assessments: Iterable[PortfolioPositionAssessment],
     requested_kind: PortfolioQuestionKind,
 ) -> PortfolioSessionSummary:
-    """Aggregate existing per-symbol extended-hours summaries without deriving new metrics."""
+    """Aggregate typed per-symbol session fields and covered premarket movement."""
 
     assessment_tuple = tuple(assessments)
     items: list[PortfolioSessionItem] = []
@@ -185,12 +192,65 @@ def build_portfolio_session_summary(
             overnight_resistance=extended_hours.overnight_resistance,
             abnormal_move=extended_hours.abnormal_move,
             note=extended_hours.note,
+            prior_session_comparison_close=assessment.prior_session_comparison_close,
+            prior_session_comparison_close_source=assessment.prior_session_comparison_close_source,
+            prior_session_comparison_close_semantics=assessment.prior_session_comparison_close_semantics,
+            premarket_price=assessment.premarket_price,
+            premarket_price_timestamp=assessment.premarket_price_timestamp,
+            premarket_change_pct=assessment.premarket_change_pct,
         )
         items.append(item)
         if _item_has_requested_session_activity(item, requested_kind):
             activity_symbols.append(item.symbol)
         if item.abnormal_move:
             abnormal_symbols.append(item.symbol)
+        if requested_kind is PortfolioQuestionKind.PREMARKET and item.premarket_detected:
+            if item.prior_session_comparison_close is None:
+                limitations.append(
+                    f"{item.symbol}: prior-session comparison close unavailable; "
+                    "premarket movement unavailable."
+                )
+            elif item.premarket_change_pct is None:
+                limitations.append(f"{item.symbol}: premarket movement unavailable.")
+
+    assessments_by_symbol = {assessment.symbol: assessment for assessment in assessment_tuple}
+    eligible = tuple(
+        item
+        for item in items
+        if item.premarket_detected
+        and item.premarket_change_pct is not None
+        and item.prior_session_comparison_close is not None
+        and item.prior_session_comparison_close > 0
+        and item.premarket_price is not None
+        and item.premarket_price > 0
+        and assessments_by_symbol[item.symbol].quantity != 0
+    )
+    positive = tuple(
+        item
+        for item in eligible
+        if item.premarket_change_pct is not None and item.premarket_change_pct > 0
+    )
+    negative = tuple(
+        item
+        for item in eligible
+        if item.premarket_change_pct is not None and item.premarket_change_pct < 0
+    )
+    biggest_gainer = max(positive, key=lambda item: item.premarket_change_pct or 0.0, default=None)
+    biggest_loser = min(negative, key=lambda item: item.premarket_change_pct or 0.0, default=None)
+    weighted_move = _weighted_premarket_move(eligible, assessments_by_symbol)
+    available_market_value = sum(
+        abs(assessment.market_value)
+        for assessment in assessment_tuple
+        if assessment.market_value is not None
+    )
+    covered_market_value = sum(
+        abs(assessment.market_value)
+        for item in eligible
+        if (assessment := assessments_by_symbol[item.symbol]).market_value is not None
+    )
+    market_value_coverage = (
+        (covered_market_value / available_market_value) * 100 if available_market_value > 0 else None
+    )
 
     return PortfolioSessionSummary(
         requested_session=requested_kind.value,
@@ -199,8 +259,37 @@ def build_portfolio_session_summary(
         activity_symbols=tuple(activity_symbols),
         abnormal_symbols=tuple(abnormal_symbols),
         items=tuple(items),
-        limitations=tuple(limitations),
+        limitations=tuple(_dedupe(limitations)),
+        biggest_premarket_gainer=biggest_gainer,
+        biggest_premarket_loser=biggest_loser,
+        weighted_premarket_move_pct=weighted_move,
+        weighted_positions_count=len(eligible),
+        weighted_market_value_coverage_pct=market_value_coverage,
     )
+
+
+def _weighted_premarket_move(
+    items: tuple[PortfolioSessionItem, ...],
+    assessments_by_symbol: dict[str, PortfolioPositionAssessment],
+) -> float | None:
+    weighted_total = 0.0
+    gross_notional = 0.0
+    for item in items:
+        assessment = assessments_by_symbol[item.symbol]
+        comparison_close = item.prior_session_comparison_close
+        change_pct = item.premarket_change_pct
+        if (
+            assessment.quantity == 0
+            or comparison_close is None
+            or comparison_close <= 0
+            or change_pct is None
+        ):
+            continue
+        comparison_notional = abs(assessment.quantity) * comparison_close
+        direction = 1.0 if assessment.quantity > 0 else -1.0
+        weighted_total += comparison_notional * direction * change_pct
+        gross_notional += comparison_notional
+    return weighted_total / gross_notional if gross_notional > 0 else None
 
 
 def _item_has_requested_session_activity(
@@ -433,7 +522,12 @@ def _no_positions_result(
     )
 
 
-def _assessment_from_analysis(position: Position, analysis: AnalysisResult) -> PortfolioPositionAssessment:
+def _assessment_from_analysis(
+    position: Position,
+    analysis: AnalysisResult,
+    *,
+    include_premarket_quality: bool,
+) -> PortfolioPositionAssessment:
     has_provider_value = abs(position.market_value) > 0.005 or abs(position.unrealized_pnl) > 0.005
     market_value = position.market_value if abs(position.market_value) > 0.005 else None
     pnl = position.unrealized_pnl if has_provider_value else None
@@ -446,8 +540,21 @@ def _assessment_from_analysis(position: Position, analysis: AnalysisResult) -> P
     support = technical.support if technical else None
     resistance = technical.resistance if technical else None
     distance = _distance_from_values(latest_price, support)
-    flags = _data_quality_flags(analysis, market_value=market_value, pnl=pnl)
-    limitations = _assessment_limitations(analysis, market_value=market_value, pnl=pnl, concentration_pct=concentration_pct)
+    flags = _data_quality_flags(
+        analysis,
+        market_value=market_value,
+        pnl=pnl,
+        include_premarket_quality=include_premarket_quality,
+    )
+    limitations = _assessment_limitations(
+        analysis,
+        market_value=market_value,
+        pnl=pnl,
+        concentration_pct=concentration_pct,
+        include_premarket_quality=include_premarket_quality,
+    )
+    extended_hours = analysis.extended_hours
+    quote = analysis.data_status.price.data
 
     return PortfolioPositionAssessment(
         symbol=position.symbol,
@@ -470,12 +577,25 @@ def _assessment_from_analysis(position: Position, analysis: AnalysisResult) -> P
         data_quality_flags=flags,
         limitations=limitations,
         analysis=analysis,
+        prior_session_comparison_close=(
+            extended_hours.prior_session_comparison_close if extended_hours else None
+        ),
+        prior_session_comparison_close_source=(
+            quote.prior_session_comparison_close_source if quote else None
+        ),
+        prior_session_comparison_close_semantics=(
+            quote.prior_session_comparison_close_semantics if quote else None
+        ),
+        premarket_price=extended_hours.premarket_price if extended_hours else None,
+        premarket_price_timestamp=extended_hours.premarket_price_timestamp if extended_hours else None,
+        premarket_change_pct=extended_hours.premarket_change_pct if extended_hours else None,
     )
 
 
 def _portfolio_confidence(
     positions_result: ProviderResult[list[Position]],
     assessments: tuple[PortfolioPositionAssessment, ...],
+    requested_kind: PortfolioQuestionKind,
 ) -> PortfolioConfidenceBreakdown:
     if not assessments:
         return PortfolioConfidenceBreakdown(
@@ -517,6 +637,15 @@ def _portfolio_confidence(
         penalties.append("some_support_unavailable:-4")
     if max_stale_risk:
         caps.append("stale_data_in_portfolio:75")
+    movement_available = sum(1 for assessment in assessments if assessment.premarket_change_pct is not None)
+    if requested_kind is PortfolioQuestionKind.PREMARKET:
+        if movement_available == 0:
+            caps.append("premarket_movement_unavailable:45")
+            penalties.append("all_premarket_movement_unavailable:-10")
+            final -= 10
+        elif movement_available < len(assessments):
+            penalties.append("partial_premarket_movement_coverage:-4")
+            final -= 4
 
     if positions_result.freshness is Freshness.STALE_CACHE:
         caps.append("portfolio_snapshot_stale:70")
@@ -530,8 +659,15 @@ def _portfolio_confidence(
     technical_values = [assessment.technical_score for assessment in assessments if assessment.technical_score is not None]
     data_score = max(0, min(100, int(100 - min(60, max_data_risk))))
     freshness_score = max(0, min(100, int(100 - min(70, max_stale_risk))))
-    coverage = int(((len(assessments) - missing_pnl) / len(assessments)) * 100)
-    reason = "Portfolio confidence aggregates per-position confidence and is capped by missing or stale ranking inputs."
+    if requested_kind is PortfolioQuestionKind.PREMARKET:
+        coverage = int((movement_available / len(assessments)) * 100)
+        reason = (
+            "Portfolio confidence aggregates per-position confidence and premarket movement coverage, "
+            "with caps for missing or stale inputs."
+        )
+    else:
+        coverage = int(((len(assessments) - missing_pnl) / len(assessments)) * 100)
+        reason = "Portfolio confidence aggregates per-position confidence and is capped by missing or stale ranking inputs."
     return PortfolioConfidenceBreakdown(
         final_score=final,
         band=confidence_band(final),
@@ -685,6 +821,7 @@ def _data_quality_flags(
     *,
     market_value: float | None,
     pnl: float | None,
+    include_premarket_quality: bool,
 ) -> tuple[str, ...]:
     flags: list[str] = []
     data_status = analysis.data_status
@@ -714,6 +851,18 @@ def _data_quality_flags(
         flags.append("missing_volume")
     if not data_status.extended_hours_available:
         flags.append("missing_extended_hours")
+    extended_hours = analysis.extended_hours
+    quote = data_status.price.data
+    if include_premarket_quality and extended_hours and extended_hours.premarket_detected:
+        if extended_hours.prior_session_comparison_close is None:
+            flags.append("missing_premarket_comparison_close")
+        if quote and quote.prior_session_comparison_close_semantics in {
+            "delayed_close_adjustment_semantics_uncertain",
+            "provider_previous_close_adjustment_semantics_unspecified",
+        }:
+            flags.append("uncertain_comparison_close_semantics")
+        if candles and candles.provider != price.provider:
+            flags.append("mixed_premarket_sources")
     if market_value is None:
         flags.append("missing_market_value")
     if pnl is None:
@@ -735,8 +884,37 @@ def _assessment_limitations(
     market_value: float | None,
     pnl: float | None,
     concentration_pct: float | None,
+    include_premarket_quality: bool,
 ) -> tuple[str, ...]:
     limitations = list(analysis.data_status.limitations)
+    if include_premarket_quality and analysis.extended_hours and analysis.extended_hours.premarket_detected:
+        quote_result = analysis.data_status.price
+        quote = quote_result.data
+        candles = analysis.data_status.candles
+        if analysis.extended_hours.prior_session_comparison_close is None:
+            limitations.append(
+                "Prior-session comparison close is unavailable; premarket movement is unavailable."
+            )
+        elif quote:
+            source = quote.prior_session_comparison_close_source
+            semantics = quote.prior_session_comparison_close_semantics
+            if source and source.source == "ibkr_tick_close" and source.actual_market_data_type is None:
+                limitations.append(
+                    "Actual IBKR market-data type for the prior-session comparison close is unavailable."
+                )
+            if semantics == "delayed_close_adjustment_semantics_uncertain":
+                limitations.append(
+                    "Prior-session comparison close adjustment semantics are uncertain for delayed IBKR data."
+                )
+            elif semantics == "provider_previous_close_adjustment_semantics_unspecified":
+                limitations.append(
+                    "Prior-session comparison close adjustment semantics are unspecified by the provider."
+                )
+            if candles and candles.available and candles.provider != quote_result.provider:
+                limitations.append(
+                    "Prior-session comparison close and premarket candles come from different providers "
+                    f"({quote_result.provider}/{candles.provider})."
+                )
     if market_value is None:
         limitations.append("Market value is unavailable; it was not treated as zero.")
     if pnl is None:

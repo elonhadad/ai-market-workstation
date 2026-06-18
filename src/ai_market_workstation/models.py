@@ -40,12 +40,21 @@ class ProviderCapability(str, Enum):
 
 
 @dataclass(frozen=True)
+class PriorSessionComparisonCloseSource:
+    source: str
+    actual_market_data_type: int | None = None
+
+
+@dataclass(frozen=True)
 class Quote:
     symbol: str
     last: float
     timestamp: str
     volume: int | None = None
     extended_hours_available: bool = False
+    prior_session_comparison_close: float | None = None
+    prior_session_comparison_close_source: PriorSessionComparisonCloseSource | None = None
+    prior_session_comparison_close_semantics: str | None = None
 
 
 @dataclass(frozen=True)
@@ -192,6 +201,10 @@ class ExtendedHoursSummary:
     overnight_resistance: float | None
     abnormal_move: bool
     note: str
+    prior_session_comparison_close: float | None = None
+    premarket_price: float | None = None
+    premarket_price_timestamp: str | None = None
+    premarket_change_pct: float | None = None
 
 
 @dataclass(frozen=True)
@@ -393,6 +406,12 @@ class PortfolioPositionAssessment:
     data_quality_flags: tuple[str, ...] = ()
     limitations: tuple[str, ...] = ()
     analysis: AnalysisResult | None = None
+    prior_session_comparison_close: float | None = None
+    prior_session_comparison_close_source: PriorSessionComparisonCloseSource | None = None
+    prior_session_comparison_close_semantics: str | None = None
+    premarket_price: float | None = None
+    premarket_price_timestamp: str | None = None
+    premarket_change_pct: float | None = None
 
 
 @dataclass(frozen=True)
@@ -406,6 +425,12 @@ class PortfolioSessionItem:
     overnight_resistance: float | None
     abnormal_move: bool
     note: str
+    prior_session_comparison_close: float | None = None
+    prior_session_comparison_close_source: PriorSessionComparisonCloseSource | None = None
+    prior_session_comparison_close_semantics: str | None = None
+    premarket_price: float | None = None
+    premarket_price_timestamp: str | None = None
+    premarket_change_pct: float | None = None
 
 
 @dataclass(frozen=True)
@@ -417,6 +442,11 @@ class PortfolioSessionSummary:
     abnormal_symbols: tuple[str, ...]
     items: tuple[PortfolioSessionItem, ...]
     limitations: tuple[str, ...] = ()
+    biggest_premarket_gainer: PortfolioSessionItem | None = None
+    biggest_premarket_loser: PortfolioSessionItem | None = None
+    weighted_premarket_move_pct: float | None = None
+    weighted_positions_count: int = 0
+    weighted_market_value_coverage_pct: float | None = None
 
 
 @dataclass(frozen=True)

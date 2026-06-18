@@ -124,6 +124,40 @@ class FakeIb:
         return self._position_rows
 
 
+class FakeQuoteIb:
+    def __init__(
+        self,
+        *,
+        actual_market_data_type: int | None,
+        close: float = 100.0,
+        last: float = 101.0,
+    ) -> None:
+        self.actual_market_data_type = actual_market_data_type
+        self.requested_market_data_type: int | None = None
+        self.ticker = SimpleNamespace(
+            marketDataType=1,
+            last=last,
+            close=close,
+            bid=100.5,
+            ask=101.5,
+            volume=1000,
+            marketPrice=lambda: last,
+        )
+
+    def reqMarketDataType(self, market_data_type: int) -> None:
+        self.requested_market_data_type = market_data_type
+
+    def reqMktData(self, contract, generic_ticks: str, snapshot: bool, regulatory_snapshot: bool):
+        return self.ticker
+
+    def sleep(self, seconds: float) -> None:
+        if self.actual_market_data_type is not None:
+            self.ticker.marketDataType = self.actual_market_data_type
+
+    def cancelMktData(self, contract) -> None:
+        return None
+
+
 def _portfolio_row(
     symbol: str,
     *,
@@ -215,6 +249,66 @@ class IbkrProviderTests(unittest.TestCase):
 
         self.assertTrue(result.available)
         self.assertEqual(result.freshness, Freshness.DELAYED)
+
+    def test_ibkr_adapter_normalizes_close_with_actual_mode_provenance(self) -> None:
+        cases = (
+            (1, "adjusted_for_splits_and_dividends"),
+            (2, "adjusted_for_splits_and_dividends"),
+            (3, "delayed_close_adjustment_semantics_uncertain"),
+            (4, "delayed_close_adjustment_semantics_uncertain"),
+        )
+        for actual_mode, semantics in cases:
+            with self.subTest(actual_mode=actual_mode):
+                fake_ib = FakeQuoteIb(actual_market_data_type=actual_mode)
+                app = IbkrInsyncApp.__new__(IbkrInsyncApp)
+                app._ib = fake_ib
+                app._stock_type = lambda symbol, exchange, currency: SimpleNamespace(symbol=symbol)
+                app.last_market_data_type = None
+
+                quote = app.request_quote("INTC", "delayed", timeout_seconds=1)
+
+                self.assertEqual(quote.last, 101.0)
+                self.assertEqual(quote.prior_session_comparison_close, 100.0)
+                self.assertEqual(
+                    quote.prior_session_comparison_close_source.source,
+                    "ibkr_tick_close",
+                )
+                self.assertEqual(
+                    quote.prior_session_comparison_close_source.actual_market_data_type,
+                    actual_mode,
+                )
+                self.assertEqual(quote.prior_session_comparison_close_semantics, semantics)
+
+    def test_ibkr_adapter_does_not_treat_default_market_data_type_as_observed(self) -> None:
+        fake_ib = FakeQuoteIb(actual_market_data_type=None)
+        app = IbkrInsyncApp.__new__(IbkrInsyncApp)
+        app._ib = fake_ib
+        app._stock_type = lambda symbol, exchange, currency: SimpleNamespace(symbol=symbol)
+        app.last_market_data_type = None
+
+        quote = app.request_quote("INTC", "live", timeout_seconds=1)
+
+        self.assertIsNone(quote.prior_session_comparison_close_source.actual_market_data_type)
+        self.assertEqual(
+            quote.prior_session_comparison_close_semantics,
+            "delayed_close_adjustment_semantics_uncertain",
+        )
+
+    def test_ibkr_adapter_missing_close_never_uses_current_quote_as_baseline(self) -> None:
+        for invalid_close in (None, 0.0, -1.0, float("nan"), float("inf")):
+            with self.subTest(invalid_close=invalid_close):
+                fake_ib = FakeQuoteIb(actual_market_data_type=3, close=invalid_close, last=101.0)
+                app = IbkrInsyncApp.__new__(IbkrInsyncApp)
+                app._ib = fake_ib
+                app._stock_type = lambda symbol, exchange, currency: SimpleNamespace(symbol=symbol)
+                app.last_market_data_type = None
+
+                quote = app.request_quote("INTC", "delayed", timeout_seconds=1)
+
+                self.assertEqual(quote.last, 101.0)
+                self.assertIsNone(quote.prior_session_comparison_close)
+                self.assertIsNone(quote.prior_session_comparison_close_source)
+                self.assertIsNone(quote.prior_session_comparison_close_semantics)
 
     def test_rejects_unknown_market_data_type_without_connecting(self) -> None:
         fake = FakeIbkrApp()

@@ -129,6 +129,8 @@ class DataRouter:
             limitations.append("Price data is stale.")
         elif price.freshness.value == "recent_cache":
             limitations.append("Price data is a recent cache.")
+        elif price.freshness.value == "delayed":
+            limitations.append("Price data is delayed.")
         if price.cached:
             limitations.append("Price data is cached.")
         if not volume_reliable:

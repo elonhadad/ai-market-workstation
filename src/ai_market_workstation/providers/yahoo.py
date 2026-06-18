@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import time
 from collections.abc import Callable
 from datetime import UTC, datetime
@@ -9,7 +10,15 @@ from typing import Any
 from urllib.parse import quote
 
 from ai_market_workstation.config import YahooConfig
-from ai_market_workstation.models import Candle, CostTier, Freshness, ProviderCapability, ProviderResult, Quote
+from ai_market_workstation.models import (
+    Candle,
+    CostTier,
+    Freshness,
+    PriorSessionComparisonCloseSource,
+    ProviderCapability,
+    ProviderResult,
+    Quote,
+)
 from ai_market_workstation.providers.http import fetch_json
 
 
@@ -30,12 +39,23 @@ class YahooFallbackProvider:
             payload = self._fetch_chart(symbol.upper(), "1d", "1m", include_prepost=True)
             result = _chart_result(payload)
             meta = result.get("meta", {})
+            last = _first_positive_number(meta.get("regularMarketPrice"), meta.get("previousClose"))
+            if last is None:
+                raise ValueError(f"No Yahoo quote returned for {symbol.upper()}.")
+            comparison_close, comparison_source = _yahoo_comparison_close(meta)
             quote = Quote(
                 symbol=symbol.upper(),
-                last=float(meta.get("regularMarketPrice") or meta.get("previousClose")),
+                last=last,
                 timestamp=_timestamp(meta.get("regularMarketTime")),
                 volume=_latest_volume(result),
                 extended_hours_available=False,
+                prior_session_comparison_close=comparison_close,
+                prior_session_comparison_close_source=comparison_source,
+                prior_session_comparison_close_semantics=(
+                    "provider_previous_close_adjustment_semantics_unspecified"
+                    if comparison_close is not None
+                    else None
+                ),
             )
             return self._result(ProviderCapability.QUOTE, quote, started, Freshness.DELAYED)
         except Exception as exc:
@@ -121,6 +141,33 @@ def _latest_volume(result: dict[str, Any]) -> int | None:
     for value in reversed(volumes):
         if value is not None:
             return int(value)
+    return None
+
+
+def _yahoo_comparison_close(
+    meta: dict[str, Any],
+) -> tuple[float | None, PriorSessionComparisonCloseSource | None]:
+    previous_close = _first_positive_number(meta.get("previousClose"))
+    if previous_close is not None:
+        return previous_close, PriorSessionComparisonCloseSource(source="yahoo_previous_close")
+
+    chart_previous_close = _first_positive_number(meta.get("chartPreviousClose"))
+    if chart_previous_close is not None:
+        return chart_previous_close, PriorSessionComparisonCloseSource(source="yahoo_chart_previous_close")
+
+    return None, None
+
+
+def _first_positive_number(*values: Any) -> float | None:
+    for value in values:
+        if value is None:
+            continue
+        try:
+            number = float(value)
+        except (TypeError, ValueError):
+            continue
+        if math.isfinite(number) and number > 0:
+            return number
     return None
 
 

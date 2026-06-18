@@ -12,6 +12,7 @@ import asyncio
 import contextlib
 import io
 import logging
+import math
 import time
 from collections.abc import Callable
 from datetime import UTC, datetime
@@ -24,6 +25,7 @@ from ai_market_workstation.models import (
     CostTier,
     Freshness,
     Position,
+    PriorSessionComparisonCloseSource,
     ProviderCapability,
     ProviderHealth,
     ProviderResult,
@@ -421,8 +423,12 @@ class IbkrInsyncApp(_IbkrAppProtocol):
         self._ib.reqMarketDataType(requested_type)
         contract = self._stock(symbol)
         ticker = self._ib.reqMktData(contract, "233", False, False)
+        ticker.marketDataType = 0
+        self.last_market_data_type = None
         self._ib.sleep(min(timeout_seconds, 3.0))
-        self.last_market_data_type = getattr(ticker, "marketDataType", requested_type)
+        reported_market_data_type = getattr(ticker, "marketDataType", 0)
+        if reported_market_data_type in {1, 2, 3, 4}:
+            self.last_market_data_type = int(reported_market_data_type)
         market_price = ticker.marketPrice()
         last = _first_number(
             getattr(ticker, "last", None),
@@ -436,12 +442,26 @@ class IbkrInsyncApp(_IbkrAppProtocol):
         if last is None:
             raise IbkrUnavailableError(f"No quote returned for {symbol}.")
         volume = _optional_int(getattr(ticker, "volume", None))
+        comparison_close = _first_number(getattr(ticker, "close", None))
+        comparison_source = (
+            PriorSessionComparisonCloseSource(
+                source="ibkr_tick_close",
+                actual_market_data_type=self.last_market_data_type,
+            )
+            if comparison_close is not None
+            else None
+        )
         return Quote(
             symbol=symbol,
             last=last,
             timestamp=_now(),
             volume=volume,
             extended_hours_available=False,
+            prior_session_comparison_close=comparison_close,
+            prior_session_comparison_close_source=comparison_source,
+            prior_session_comparison_close_semantics=(
+                _ibkr_close_semantics(self.last_market_data_type) if comparison_close is not None else None
+            ),
         )
 
     def _record_error(self, *args: Any) -> None:
@@ -517,6 +537,12 @@ def _market_data_freshness(actual_market_data_type: Any, requested_market_data_t
     return Freshness.RECENT_CACHE
 
 
+def _ibkr_close_semantics(actual_market_data_type: int | None) -> str:
+    if actual_market_data_type in {1, 2}:
+        return "adjusted_for_splits_and_dividends"
+    return "delayed_close_adjustment_semantics_uncertain"
+
+
 def _clean_ibkr_error(code: Any, message: Any) -> str:
     code_text = f" {code}" if code is not None else ""
     return f"IBKR error{code_text}: {str(message).strip()}"
@@ -556,7 +582,7 @@ def _first_number(*values: Any) -> float | None:
             number = float(value)
         except (TypeError, ValueError):
             continue
-        if number == number and number > 0:
+        if math.isfinite(number) and number > 0:
             return number
     return None
 

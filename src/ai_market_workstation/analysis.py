@@ -127,7 +127,12 @@ def analyze_with_router(
     technical = analyze_candles(candles.data)
     news_summary = analyze_news(symbol, news.data)
     sector_context = analyze_sector_context(symbol, router)
-    extended_hours = analyze_extended_hours(candles.data)
+    extended_hours = analyze_extended_hours(
+        candles.data,
+        prior_session_comparison_close=(
+            quote.data.prior_session_comparison_close if quote.data is not None else None
+        ),
+    )
     contradictions = detect_contradictions(technical, news_summary, sector_context)
     narrative_summary = detect_narratives(symbol, taxonomy, technical, news_summary, sector_context, extended_hours)
     memory_summary = memory_store.retrieve(symbol, taxonomy, narrative_summary)
@@ -615,12 +620,33 @@ def _extended_hours_section(extended_hours) -> str:
     resistance = (
         f"{extended_hours.overnight_resistance:.2f}" if extended_hours.overnight_resistance is not None else "unavailable"
     )
+    comparison_close = (
+        f"{extended_hours.prior_session_comparison_close:.2f}"
+        if extended_hours.prior_session_comparison_close is not None
+        else "unavailable"
+    )
+    premarket_price = (
+        f"{extended_hours.premarket_price:.2f}" if extended_hours.premarket_price is not None else "unavailable"
+    )
+    premarket_change = (
+        f"{extended_hours.premarket_change_pct:+.2f}%"
+        if extended_hours.premarket_change_pct is not None
+        else "unavailable"
+    )
+    premarket_time = (
+        format_israel_time(extended_hours.premarket_price_timestamp)
+        if extended_hours.premarket_price_timestamp
+        else "unavailable"
+    )
     return (
         f"Premarket: {'yes' if extended_hours.premarket_detected else 'no'}. "
         f"After-hours: {'yes' if extended_hours.after_hours_detected else 'no'}. "
         f"Regular session: {'yes' if extended_hours.regular_detected else 'no'}. "
+        f"Prior-session comparison close: {comparison_close}. "
+        f"Premarket price: {premarket_price} as of {premarket_time}. "
+        f"Premarket change vs prior-session comparison close: {premarket_change}. "
         f"Overnight gap: {gap}. Overnight support/resistance: {support}/{resistance}. "
-        f"Abnormal overnight move: {'yes' if extended_hours.abnormal_move else 'no'}. "
+        f"Abnormal premarket move: {'yes' if extended_hours.abnormal_move else 'no'}. "
         f"{extended_hours.note}"
     )
 
