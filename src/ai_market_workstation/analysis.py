@@ -101,21 +101,30 @@ def analyze_with_router(
     memory_store = memory_store or build_default_memory_store()
 
     quote = router.get_quote(symbol)
-    candles = router.get_candles(symbol, "5 mins", extended_hours=True)
     news = router.get_news(symbol)
     position_result = router.get_position(symbol)
-    data_status = router.get_data_status(quote, news, candles)
-    quote = data_status.price
-    candles = data_status.candles or candles
-    news = data_status.news
-    is_held = position_result.data is not None
 
-    # Fetch multi-timeframe candles based on mode
+    # Fetch multi-timeframe candles based on mode. The 5m set doubles as
+    # the primary candle window for data_status, technical analysis, and
+    # extended-hours analysis below — reusing one ProviderResult avoids
+    # duplicating the (symbol, "5 mins", "1 D", extended_hours=True) call.
     timeframes = TIMEFRAMES_DEEP if request.mode is AnalysisMode.DEEP else TIMEFRAMES_FAST
+    candle_results: dict[str, object] = {}
     candle_sets: dict[str, list | None] = {}
     for label, (interval, duration) in timeframes.items():
         result = router.get_candles(symbol, interval, extended_hours=True, duration=duration)
+        candle_results[label] = result
         candle_sets[label] = result.data
+
+    candles = candle_results["5m"]
+    data_status = router.get_data_status(quote, news, candles)
+    quote = data_status.price
+    candles = data_status.candles or candles
+    # Keep candle_sets["5m"] aligned with the freshness-adjusted result so
+    # multi-timeframe analysis sees the same primary window data_status saw.
+    candle_sets["5m"] = candles.data
+    news = data_status.news
+    is_held = position_result.data is not None
 
     technical_analysis = analyze_multi_timeframe(candle_sets)
     technical = analyze_candles(candles.data)
