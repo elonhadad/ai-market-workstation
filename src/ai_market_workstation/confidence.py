@@ -37,10 +37,16 @@ def compute_confidence(
     narrative_summary: NarrativeSummary | None = None,
     memory_summary: MemorySummary | None = None,
     technical_score: int | None = None,
+    technical_levels_available: bool = True,
 ) -> ConfidenceBreakdown:
     score = 78
     caps: list[str] = []
     penalties: list[str] = []
+
+    if not technical_levels_available:
+        caps.append("missing_technical_levels:55")
+        penalties.append("missing_technical_levels:-12")
+        score -= 12
 
     if data_status.price.freshness is Freshness.DELAYED:
         caps.append("delayed_data_only:85")

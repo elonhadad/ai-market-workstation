@@ -43,12 +43,6 @@ from ai_market_workstation.taxonomy import taxonomy_for
 from ai_market_workstation.technical import analyze_candles, analyze_multi_timeframe, TechnicalAnalysis
 
 
-LEVELS = {
-    "INTC": {"support": 34.50, "recovery": 36.40, "warning": 33.70},
-    "MU": {"support": 99.80, "recovery": 104.50, "warning": 96.50},
-    "PYPL": {"support": 63.40, "recovery": 66.80, "warning": 61.90},
-}
-
 TIMEFRAMES_FAST = {"5m": ("5 mins", "1 D"), "15m": ("15 mins", "1 D")}
 TIMEFRAMES_DEEP = {
     "5m": ("5 mins", "1 D"),
@@ -136,6 +130,11 @@ def analyze_with_router(
     contradictions = detect_contradictions(technical, news_summary, sector_context)
     narrative_summary = detect_narratives(symbol, taxonomy, technical, news_summary, sector_context, extended_hours)
     memory_summary = memory_store.retrieve(symbol, taxonomy, narrative_summary)
+    technical_levels = _resolve_technical_levels(technical, technical_analysis)
+    technical_levels_available = (
+        technical_levels.get("support") is not None
+        or technical_levels.get("resistance") is not None
+    )
     confidence = compute_confidence(
         data_status,
         is_held=is_held,
@@ -147,6 +146,7 @@ def analyze_with_router(
         narrative_summary=narrative_summary,
         memory_summary=memory_summary,
         technical_score=technical_analysis.technical_confidence_score,
+        technical_levels_available=technical_levels_available,
     )
     explainability = build_explainability(
         technical,
@@ -229,12 +229,13 @@ def build_sections(
     explainability: ExplainabilitySummary,
     technical_analysis: TechnicalAnalysis | None = None,
 ) -> dict[str, str]:
-    levels = LEVELS.get(symbol, {"support": 100.0, "recovery": 105.0, "warning": 95.0})
-    support = technical.support or levels["support"]
-    resistance = technical.resistance or levels["recovery"]
-    warning = support * 0.98 if technical.support is not None else levels["warning"]
+    technical_levels = _resolve_technical_levels(technical, technical_analysis)
+    support = technical_levels.get("support")
+    resistance = technical_levels.get("resistance")
+    warning = technical_levels.get("warning")
+    levels_available = support is not None or resistance is not None
     quote = data_status.price.data
-    price = quote.last if quote else technical.latest_close or 0.0
+    price = quote.last if quote else technical.latest_close
     held = position is not None
 
     sections: dict[str, str] = {}
@@ -255,7 +256,7 @@ def build_sections(
         _position_context(
             position,
             price,
-            {"support": support, "recovery": resistance, "warning": warning},
+            technical_levels,
             data_status.price.provider,
         )
         if held
@@ -271,16 +272,8 @@ def build_sections(
         sections["Contradictions"] = " ".join(item.description for item in contradictions)
     if mode is AnalysisMode.DEEP:
         sections["Market memory"] = _memory_section(memory_summary)
-    sections["Key levels"] = (
-        f"Support: {support:.2f}. "
-        f"Warning area: {warning:.2f}. "
-        f"Recovery signal: {resistance:.2f} with improving volume."
-    )
-    sections["Scenarios"] = (
-        f"Bullish: {symbol} holds {support:.2f} and reclaims {resistance:.2f} with volume. "
-        f"Base: choppy trade between support and recovery while confirmation builds. "
-        f"Bearish: a break below {support:.2f} with volume would raise risk."
-    )
+    sections["Key levels"] = _key_levels_section(symbol, technical_levels)
+    sections["Scenarios"] = _scenarios_section(symbol, technical_levels)
     sections["Confidence"] = _confidence_section(confidence, data_status)
     if mode is AnalysisMode.DEEP:
         sections["Explainability"] = _explainability_section(explainability)
@@ -296,6 +289,89 @@ def build_sections(
         "and confirmation is incomplete."
     )
     return sections
+
+
+def _resolve_technical_levels(
+    technical: TechnicalSummary,
+    technical_analysis: TechnicalAnalysis | None,
+) -> dict[str, float | None]:
+    """Return support/resistance/warning derived strictly from market data.
+
+    Returns Nones (no defaults) when usable candle/quote data is missing so
+    that downstream sections can fail closed instead of inventing levels.
+    """
+    support: float | None = None
+    resistance: float | None = None
+    if technical_analysis is not None:
+        levels = technical_analysis.levels
+        if levels.nearest_support is not None:
+            support = levels.nearest_support.price
+        if levels.nearest_resistance is not None:
+            resistance = levels.nearest_resistance.price
+    if support is None and technical.support is not None:
+        support = technical.support
+    if resistance is None and technical.resistance is not None:
+        resistance = technical.resistance
+    warning = support * 0.98 if support is not None else None
+    return {"support": support, "resistance": resistance, "warning": warning}
+
+
+def _key_levels_section(symbol: str, levels: dict[str, float | None]) -> str:
+    support = levels.get("support")
+    resistance = levels.get("resistance")
+    warning = levels.get("warning")
+    if support is None and resistance is None:
+        return (
+            f"Technical levels unavailable for {symbol}: no usable price/candle "
+            "data was available, so no support, warning, or recovery levels are "
+            "presented."
+        )
+    parts: list[str] = []
+    if support is not None:
+        parts.append(f"Support: {support:.2f}.")
+    else:
+        parts.append("Support: unavailable from observed data.")
+    if warning is not None:
+        parts.append(f"Warning area: {warning:.2f}.")
+    else:
+        parts.append("Warning area: unavailable without an observed support level.")
+    if resistance is not None:
+        parts.append(f"Recovery signal: {resistance:.2f} with improving volume.")
+    else:
+        parts.append("Recovery signal: unavailable from observed data.")
+    return " ".join(parts)
+
+
+def _scenarios_section(symbol: str, levels: dict[str, float | None]) -> str:
+    support = levels.get("support")
+    resistance = levels.get("resistance")
+    if support is None and resistance is None:
+        return (
+            f"Scenarios for {symbol} are described qualitatively because technical "
+            "levels are unavailable. Bullish: confirmation improves with stronger "
+            "volume and a constructive higher-timeframe context. Base: price drifts "
+            "without a confirmed level structure. Bearish: weakness extends without "
+            "evidence of a defended floor."
+        )
+    if support is None:
+        return (
+            f"Bullish: {symbol} reclaims {resistance:.2f} with volume while no "
+            "lower support level is yet observed. Base: price oscillates beneath "
+            "the observed resistance while confirmation builds. Bearish: continued "
+            "weakness without an observed support level keeps risk elevated."
+        )
+    if resistance is None:
+        return (
+            f"Bullish: {symbol} holds {support:.2f} and confirmation strengthens, "
+            "even though no upper level is yet observed. Base: price holds support "
+            "while a higher level has not formed. "
+            f"Bearish: a break below {support:.2f} with volume would raise risk."
+        )
+    return (
+        f"Bullish: {symbol} holds {support:.2f} and reclaims {resistance:.2f} with volume. "
+        f"Base: choppy trade between support and recovery while confirmation builds. "
+        f"Bearish: a break below {support:.2f} with volume would raise risk."
+    )
 
 
 def _fast_read(symbol: str, held: bool, degraded: bool, portfolio_context_available: bool = True) -> str:
@@ -390,9 +466,18 @@ def _quote_candle_mismatch_explanation(data_status: DataStatus, difference: floa
     return "A mismatch can be expected because " + "; ".join(dict.fromkeys(reasons)) + "."
 
 
-def _position_context(position: Position, price: float, levels: dict[str, float], price_provider: str) -> str:
-    distance_to_support = ((price - levels["support"]) / price) * 100 if price else 0
-    pnl, pnl_pct, pnl_source = _position_pnl(position, price, price_provider)
+def _position_context(
+    position: Position,
+    price: float | None,
+    levels: dict[str, float | None],
+    price_provider: str,
+) -> str:
+    support = levels.get("support")
+    if price and support is not None:
+        distance_to_support_text = f"{((price - support) / price) * 100:.1f}%"
+    else:
+        distance_to_support_text = "unavailable (no observed support level)"
+    pnl, pnl_pct, pnl_source = _position_pnl(position, price or 0.0, price_provider)
     pnl_text = _pnl_text(pnl, pnl_pct, pnl_source)
     concentration = (
         f"{position.concentration_pct:.1f}% in this symbol" if position.concentration_pct > 0 else "unavailable"
@@ -400,7 +485,7 @@ def _position_context(position: Position, price: float, levels: dict[str, float]
     return (
         f"Quantity: {position.quantity:g}. Average cost: {position.average_cost:.2f}. "
         f"{pnl_text} "
-        f"Distance from support: {distance_to_support:.1f}%. "
+        f"Distance from support: {distance_to_support_text}. "
         f"{_profit_at_risk(pnl)} "
         f"Concentration: {concentration}; "
         f"cluster: {position.correlation_cluster or 'none'}."
