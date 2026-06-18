@@ -25,7 +25,17 @@ Use the `ai_market_workstation` MCP server tools:
   such as what changed since yesterday, what changed since last review, rank
   movement, improvement, or deterioration. Use `baseline="yesterday"` for
   "What changed since yesterday?" and `baseline="last-review"` for "What
-  changed since last review?".
+  changed since last review?". Keep "What changed since yesterday?" on this
+  PI-2 tool unless the user asks for trend, weekly, or multi-snapshot analysis.
+- `portfolio_trend_briefing(days?)` for multi-snapshot stored portfolio trend
+  questions such as "What got riskier this week?". Defaults to 7 days.
+- `portfolio_weekly_summary()` for a stored-snapshot PI-3 weekly summary.
+- `portfolio_recurring_risks(days?)` for recurring or persistent stored risk
+  questions such as "What risks keep recurring?". Defaults to 30 days.
+- `portfolio_health_briefing()` for current portfolio health calculated from
+  the latest stored snapshot.
+- `portfolio_review_briefing(baseline?)` for PI-3 risk-review queues such as
+  "What should I review first?". Defaults to `baseline="last-review"`.
 - `capture_portfolio_snapshot(snapshot_kind?, review_note?)` only when the user
   explicitly asks to capture a local portfolio snapshot. This writes only to the
   local SQLite history DB; it is not a broker write.
@@ -95,6 +105,23 @@ Action: call `portfolio_change_briefing` with `baseline="yesterday"`.
 User: `What changed since last review?`
 
 Action: call `portfolio_change_briefing` with `baseline="last-review"`.
+
+User: `What got riskier this week?`
+
+Action: call `portfolio_weekly_summary`. Use `portfolio_trend_briefing` when the
+user asks for a specific multi-snapshot lookback.
+
+User: `What risks keep recurring?`
+
+Action: call `portfolio_recurring_risks`.
+
+User: `How healthy is my portfolio?`
+
+Action: call `portfolio_health_briefing`.
+
+User: `What should I review first?`
+
+Action: call `portfolio_review_briefing`.
 
 User: `Capture portfolio snapshot`
 

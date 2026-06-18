@@ -34,6 +34,26 @@ class CodexSkillTemplateTests(unittest.TestCase):
         self.assertIn("if no prior portfolio snapshot is available", text)
         self.assertIn("rank movement is unavailable", text)
 
+    def test_pi3_prompts_use_pi3_tools(self) -> None:
+        text = TEMPLATE.read_text()
+
+        self.assertIn("portfolio_trend_briefing(days?)", text)
+        self.assertIn("portfolio_weekly_summary()", text)
+        self.assertIn("portfolio_recurring_risks(days?)", text)
+        self.assertIn("portfolio_health_briefing()", text)
+        self.assertIn("portfolio_review_briefing(baseline?)", text)
+        self.assertIn("What got riskier this week?", text)
+        self.assertIn("What risks keep recurring?", text)
+        self.assertIn("How healthy is my portfolio?", text)
+        self.assertIn("What should I review first?", text)
+
+    def test_yesterday_change_remains_pi2_by_default(self) -> None:
+        text = TEMPLATE.read_text()
+
+        self.assertIn("What changed since yesterday?", text)
+        self.assertIn('portfolio_change_briefing` with `baseline="yesterday"', text)
+        self.assertIn("unless the user asks for trend, weekly, or multi-snapshot analysis", text)
+
 
 if __name__ == "__main__":
     unittest.main()

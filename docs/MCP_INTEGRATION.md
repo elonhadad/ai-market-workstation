@@ -72,6 +72,10 @@ What changed since yesterday?
 
 Historical change questions that require stored snapshots should use
 `portfolio_change_briefing`, not PI-1 `portfolio_briefing`.
+Plain "What changed since yesterday?" remains a PI-2
+`portfolio_change_briefing(baseline="yesterday")` request. Use PI-3 tools only
+when the user asks for trend, weekly, recurring, health, review, or broader
+multi-snapshot analysis.
 
 ### `capture_portfolio_snapshot(snapshot_kind?, review_note?)`
 
@@ -139,6 +143,64 @@ What changed since last review? baseline=last-review
 Has RGTI moved up in risk ranking?
 ```
 
+### `portfolio_trend_briefing(days?)`
+
+Use for PI-3 multi-snapshot trend questions over stored snapshots. Default
+lookback is 7 days. This tool delegates to:
+
+```text
+python -m ai_market_workstation.cli portfolio trend --days N
+```
+
+It is read-only local SQLite access. It does not capture snapshots, call
+brokers/providers, or produce trading, order, or action-plan output.
+
+### `portfolio_weekly_summary()`
+
+Use for PI-3 week-to-date portfolio summaries from stored snapshots. This tool
+delegates to:
+
+```text
+python -m ai_market_workstation.cli portfolio weekly-summary
+```
+
+It is read-only and fails closed when independent weekly history is
+insufficient.
+
+### `portfolio_recurring_risks(days?)`
+
+Use for recurring or persistent PI-3 risk questions from stored snapshots.
+Default lookback is 30 days. This tool delegates to:
+
+```text
+python -m ai_market_workstation.cli portfolio recurring-risks --days N
+```
+
+Near-duplicate snapshots remain subject to the PI-3 exclusion rules.
+
+### `portfolio_health_briefing()`
+
+Use for PI-3 portfolio health from the latest stored snapshot. This tool
+delegates to:
+
+```text
+python -m ai_market_workstation.cli portfolio health
+```
+
+It does not fetch current provider data or capture a new snapshot.
+
+### `portfolio_review_briefing(baseline?)`
+
+Use for PI-3 risk-review queues. Supported baselines are `last-review`,
+`previous`, and `yesterday`; the default is `last-review`. This tool delegates
+to:
+
+```text
+python -m ai_market_workstation.cli portfolio review --baseline BASELINE
+```
+
+The result is risk-review priority only, not an action plan.
+
 ### `check_positions()`
 
 Use for raw broker position inventory: holdings, positions, market value,
@@ -193,6 +255,11 @@ enabled_tools = [
   "capture_portfolio_snapshot",
   "portfolio_history_status",
   "portfolio_change_briefing",
+  "portfolio_trend_briefing",
+  "portfolio_weekly_summary",
+  "portfolio_recurring_risks",
+  "portfolio_health_briefing",
+  "portfolio_review_briefing",
   "check_positions",
   "market_health"
 ]
@@ -219,6 +286,11 @@ portfolio_briefing
 capture_portfolio_snapshot
 portfolio_history_status
 portfolio_change_briefing
+portfolio_trend_briefing
+portfolio_weekly_summary
+portfolio_recurring_risks
+portfolio_health_briefing
+portfolio_review_briefing
 check_positions
 market_health
 ```
@@ -277,6 +349,10 @@ Should I worry about my positions?
 MNTS is dropping premarket, check it
 Check RGTI now
 What is my portfolio PnL?
+What got riskier this week?
+What risks keep recurring?
+How healthy is my portfolio?
+What should I review first?
 ```
 
 Expected routing:
@@ -284,6 +360,11 @@ Expected routing:
 - Stock/ticker/current-market prompt: `ask_market`
 - Portfolio-level risk/ranking/support/strength prompt: `portfolio_briefing`
 - Stored portfolio change prompt: `portfolio_change_briefing`
+- Multi-snapshot risk trend prompt: `portfolio_trend_briefing`
+- Weekly portfolio summary prompt: `portfolio_weekly_summary`
+- Recurring-risk prompt: `portfolio_recurring_risks`
+- Stored portfolio health prompt: `portfolio_health_briefing`
+- Risk-review queue prompt: `portfolio_review_briefing`
 - Explicit local snapshot capture prompt: `capture_portfolio_snapshot`
 - Local snapshot inventory prompt: `portfolio_history_status`
 - Raw positions, market value, average cost, and PnL inventory prompt: `check_positions`
@@ -352,8 +433,8 @@ printf '%s\n' \
   | <absolute-path-to-repo>/.venv/bin/python -m ai_market_workstation.mcp_server
 ```
 
-The output should contain the server initialization response and the seven tool
-definitions, including `portfolio_change_briefing`.
+The output should contain the server initialization response and the twelve tool
+definitions, including the five PI-3 portfolio tools.
 
 ## Rollback
 

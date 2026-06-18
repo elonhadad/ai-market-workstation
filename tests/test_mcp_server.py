@@ -240,6 +240,105 @@ class McpCommandTests(unittest.TestCase):
         self.assertIn("baseline must be one of", result.text)
         self.assertEqual(runner.calls, [])
 
+    def test_pi3_portfolio_tools_build_existing_cli_commands(self) -> None:
+        cases = (
+            (
+                mcp_server.portfolio_trend_briefing,
+                {},
+                "trend",
+                ("--days", "7"),
+            ),
+            (
+                mcp_server.portfolio_weekly_summary,
+                {},
+                "weekly-summary",
+                (),
+            ),
+            (
+                mcp_server.portfolio_recurring_risks,
+                {},
+                "recurring-risks",
+                ("--days", "30"),
+            ),
+            (
+                mcp_server.portfolio_health_briefing,
+                {},
+                "health",
+                (),
+            ),
+            (
+                mcp_server.portfolio_review_briefing,
+                {},
+                "review",
+                ("--baseline", "last-review"),
+            ),
+        )
+
+        for function, kwargs, cli_command, expected_options in cases:
+            with self.subTest(tool=function.__name__):
+                runner = FakeRunner(stdout="PI-3 output")
+
+                result = function(runner=runner, **kwargs)
+
+                self.assertFalse(result.is_error)
+                command = runner.calls[0]["command"]
+                self.assertEqual(
+                    command[:5],
+                    [str(mcp_server.PYTHON), "-m", "ai_market_workstation.cli", "portfolio", cli_command],
+                )
+                for option in expected_options:
+                    self.assertIn(option, command)
+                self.assertNotIn("--providers", command)
+                self.assertNotIn("capture", command)
+                self.assertNotIn("ask", command)
+
+    def test_pi3_days_override_builds_correct_cli_commands(self) -> None:
+        trend_runner = FakeRunner()
+        recurring_runner = FakeRunner()
+
+        mcp_server.portfolio_trend_briefing(days=14, runner=trend_runner)
+        mcp_server.portfolio_recurring_risks(days=45, runner=recurring_runner)
+
+        trend_command = trend_runner.calls[0]["command"]
+        recurring_command = recurring_runner.calls[0]["command"]
+        self.assertEqual(trend_command[trend_command.index("--days") + 1], "14")
+        self.assertEqual(recurring_command[recurring_command.index("--days") + 1], "45")
+
+    def test_pi3_days_fail_closed_when_invalid(self) -> None:
+        for function in (
+            mcp_server.portfolio_trend_briefing,
+            mcp_server.portfolio_recurring_risks,
+        ):
+            for invalid in (0, -1, True, "7", mcp_server.MAX_PI3_DAYS + 1):
+                with self.subTest(tool=function.__name__, invalid=invalid):
+                    runner = FakeRunner()
+
+                    result = function(days=invalid, runner=runner)
+
+                    self.assertTrue(result.is_error)
+                    self.assertIn("days must be an integer between", result.text)
+                    self.assertEqual(runner.calls, [])
+
+    def test_pi3_review_accepts_supported_baselines(self) -> None:
+        for baseline in ("last-review", "previous", "yesterday"):
+            with self.subTest(baseline=baseline):
+                runner = FakeRunner()
+
+                result = mcp_server.portfolio_review_briefing(baseline=baseline, runner=runner)
+
+                self.assertFalse(result.is_error)
+                command = runner.calls[0]["command"]
+                self.assertEqual(command[command.index("--baseline") + 1], baseline)
+
+    def test_pi3_review_rejects_invalid_baseline(self) -> None:
+        runner = FakeRunner()
+
+        result = mcp_server.portfolio_review_briefing(baseline="weekly", runner=runner)
+
+        self.assertTrue(result.is_error)
+        self.assertIn("baseline must be one of", result.text)
+        self.assertEqual(runner.calls, [])
+
     def test_market_health_uses_existing_ask_flow_with_engine_path(self) -> None:
         runner = FakeRunner(stdout="positions output")
 
@@ -287,6 +386,11 @@ class McpProtocolTests(unittest.TestCase):
                 "capture_portfolio_snapshot",
                 "portfolio_history_status",
                 "portfolio_change_briefing",
+                "portfolio_trend_briefing",
+                "portfolio_weekly_summary",
+                "portfolio_recurring_risks",
+                "portfolio_health_briefing",
+                "portfolio_review_briefing",
                 "check_positions",
                 "market_health",
             ],
@@ -302,6 +406,38 @@ class McpProtocolTests(unittest.TestCase):
         self.assertIn("portfolio_history_status", tool_names)
         self.assertIn("portfolio_change_briefing", tool_names)
 
+    def test_tools_list_includes_pi3_portfolio_tools(self) -> None:
+        response = mcp_server.handle_message({"jsonrpc": "2.0", "id": 21, "method": "tools/list"})
+
+        tool_names = {tool["name"] for tool in response["result"]["tools"]}
+        self.assertTrue(
+            {
+                "portfolio_trend_briefing",
+                "portfolio_weekly_summary",
+                "portfolio_recurring_risks",
+                "portfolio_health_briefing",
+                "portfolio_review_briefing",
+            }.issubset(tool_names)
+        )
+
+    def test_pi3_tool_descriptions_state_read_only_boundaries(self) -> None:
+        tools = {tool["name"]: tool for tool in mcp_server.tool_definitions()}
+        pi3_names = (
+            "portfolio_trend_briefing",
+            "portfolio_weekly_summary",
+            "portfolio_recurring_risks",
+            "portfolio_health_briefing",
+            "portfolio_review_briefing",
+        )
+
+        for name in pi3_names:
+            with self.subTest(name=name):
+                description = tools[name]["description"]
+                self.assertIn("stored snapshots only", description)
+                self.assertIn("No implicit snapshot capture", description)
+                self.assertIn("No broker/provider calls", description)
+                self.assertIn("No trading, order, or action-plan output", description)
+
     def test_pi2_tool_descriptions_document_local_sqlite_boundaries(self) -> None:
         tools = {tool["name"]: tool for tool in mcp_server.tool_definitions()}
 
@@ -315,14 +451,11 @@ class McpProtocolTests(unittest.TestCase):
         self.assertIn("Read-only local SQLite DB", compare_description)
         self.assertIn("fail-closed", compare_description)
 
-    def test_tool_names_and_descriptions_have_no_trading_terms(self) -> None:
-        text = " ".join(
-            f"{tool['name']} {tool['title']} {tool['description']}"
-            for tool in mcp_server.tool_definitions()
-        ).lower()
+    def test_tool_names_have_no_trading_or_order_terms(self) -> None:
+        names = " ".join(tool["name"] for tool in mcp_server.tool_definitions()).lower()
 
-        self.assertNotIn("trade", text)
-        self.assertNotIn("order", text)
+        self.assertNotIn("trade", names)
+        self.assertNotIn("order", names)
 
     def test_tools_call_returns_mcp_text_content(self) -> None:
         runner = FakeRunner(stdout="engine output")

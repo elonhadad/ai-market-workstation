@@ -92,6 +92,38 @@ class CliPortfolioPI3Tests(unittest.TestCase):
         self.assertIn("review snapshot", stdout.lower())
         self.assertIn("requires", stdout.lower())
 
+    def test_cli_review_previous_uses_previous_stored_snapshot(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "portfolio_history.sqlite"
+            _write_weekly_fixture(db_path)
+
+            exit_code, stdout, stderr = _run("review", db_path, "--baseline", "previous")
+
+        self.assertEqual(exit_code, 0)
+        self.assertEqual(stderr, "")
+        self.assertIn("Workflow previous", stdout)
+        self.assertIn("baseline review snapshot 2", stdout)
+        self.assertIn("current snapshot 3", stdout)
+
+    def test_cli_review_yesterday_uses_previous_us_market_date(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "portfolio_history.sqlite"
+            _write_snapshots(
+                db_path,
+                (
+                    _snapshot("2026-06-09", technical_score=70),
+                    _snapshot("2026-06-10", technical_score=55),
+                ),
+            )
+
+            exit_code, stdout, stderr = _run("review", db_path, "--baseline", "yesterday")
+
+        self.assertEqual(exit_code, 0)
+        self.assertEqual(stderr, "")
+        self.assertIn("Workflow yesterday", stdout)
+        self.assertIn("baseline review snapshot 1", stdout)
+        self.assertIn("current snapshot 2", stdout)
+
     def test_commands_do_not_capture_snapshots(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             db_path = Path(tmpdir) / "portfolio_history.sqlite"

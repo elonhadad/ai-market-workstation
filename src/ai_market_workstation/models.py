@@ -1016,6 +1016,8 @@ class PortfolioReviewWorkflow(str, Enum):
     WEEKLY_SUMMARY = "weekly_summary"
     LAST_REVIEW = "last_review"
     LATEST_STATUS = "latest_status"
+    PREVIOUS = "previous"
+    YESTERDAY = "yesterday"
 
 
 class PortfolioReviewSignalKind(str, Enum):

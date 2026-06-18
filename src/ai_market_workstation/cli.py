@@ -44,6 +44,7 @@ from ai_market_workstation.portfolio_history import (
     build_portfolio_snapshot,
     compare_portfolio_history,
     default_portfolio_scope,
+    previous_us_market_date,
 )
 from ai_market_workstation.portfolio_pi3 import (
     build_review_assistant,
@@ -143,7 +144,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     review = portfolio_subparsers.add_parser("review", help="Format a PI-3 portfolio review report")
     _add_pi3_history_options(review)
-    review.add_argument("--baseline", choices=["last-review"], default="last-review")
+    review.add_argument(
+        "--baseline",
+        choices=["previous", "yesterday", "last-review"],
+        default="last-review",
+    )
 
     ibkr = subparsers.add_parser("ibkr", help="Read-only local IBKR checks")
     ibkr_subparsers = ibkr.add_subparsers(dest="ibkr_command", required=True)
@@ -451,9 +456,79 @@ def _handle_portfolio_pi3_review(args: argparse.Namespace) -> int:
     if code != 0 or not snapshots:
         return code
     request = _pi3_request(args.scope, PortfolioTrendWindowPolicy.ALL_AVAILABLE)
-    workflow = PortfolioReviewWorkflow.LAST_REVIEW
-    print(format_pi3_review_assistant_report(build_review_assistant(snapshots, request, workflow=workflow)))
+    if args.baseline == "last-review":
+        result = build_review_assistant(
+            snapshots,
+            request,
+            workflow=PortfolioReviewWorkflow.LAST_REVIEW,
+        )
+    else:
+        result = _build_relative_pi3_review(snapshots, request, args.baseline)
+    print(format_pi3_review_assistant_report(result))
     return 0
+
+
+def _build_relative_pi3_review(snapshots, request: PortfolioPI3Request, baseline: str):
+    ordered = sorted(
+        snapshots,
+        key=lambda snapshot: (
+            snapshot.captured_at_utc,
+            snapshot.snapshot_id if snapshot.snapshot_id is not None else -1,
+        ),
+    )
+    current = ordered[-1]
+    baseline_snapshot = None
+    if baseline == "previous" and len(ordered) >= 2:
+        baseline_snapshot = ordered[-2]
+    elif baseline == "yesterday":
+        target_date = previous_us_market_date(current.market_date_et)
+        candidates = [snapshot for snapshot in ordered[:-1] if snapshot.market_date_et == target_date]
+        baseline_snapshot = candidates[-1] if candidates else None
+
+    workflow = (
+        PortfolioReviewWorkflow.PREVIOUS
+        if baseline == "previous"
+        else PortfolioReviewWorkflow.YESTERDAY
+    )
+    if baseline_snapshot is None:
+        current_copy = replace(current, snapshot_kind=SnapshotKind.CAPTURE, review_note=None)
+        unavailable = build_review_assistant(
+            (current_copy,),
+            replace(request, current_snapshot_id=current.snapshot_id),
+            workflow=PortfolioReviewWorkflow.LAST_REVIEW,
+        )
+        return replace(
+            unavailable,
+            workflow=workflow,
+            review_scope=baseline,
+            requires_review_snapshot=False,
+            limitations=(
+                *unavailable.limitations,
+                f"No stored {baseline} baseline snapshot is available.",
+            ),
+        )
+
+    baseline_copy = replace(
+        baseline_snapshot,
+        snapshot_kind=SnapshotKind.REVIEW,
+        review_note=f"in-memory {baseline} baseline",
+    )
+    current_copy = replace(current, snapshot_kind=SnapshotKind.CAPTURE, review_note=None)
+    result = build_review_assistant(
+        (baseline_copy, current_copy),
+        replace(request, current_snapshot_id=current.snapshot_id),
+        workflow=PortfolioReviewWorkflow.LAST_REVIEW,
+    )
+    return replace(
+        result,
+        workflow=workflow,
+        review_scope=baseline,
+        baseline_review_snapshot_id=baseline_snapshot.snapshot_id,
+        limitations=(
+            *result.limitations,
+            f"Review baseline selected from the stored {baseline} snapshot.",
+        ),
+    )
 
 
 def _load_pi3_snapshots(args: argparse.Namespace):

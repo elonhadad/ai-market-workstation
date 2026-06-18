@@ -23,6 +23,11 @@ REQUIRED_MCP_TOOLS = (
     "capture_portfolio_snapshot",
     "portfolio_history_status",
     "portfolio_change_briefing",
+    "portfolio_trend_briefing",
+    "portfolio_weekly_summary",
+    "portfolio_recurring_risks",
+    "portfolio_health_briefing",
+    "portfolio_review_briefing",
     "check_positions",
     "market_health",
 )

@@ -30,6 +30,11 @@ TOOL_NAMES = frozenset(
         "capture_portfolio_snapshot",
         "portfolio_history_status",
         "portfolio_change_briefing",
+        "portfolio_trend_briefing",
+        "portfolio_weekly_summary",
+        "portfolio_recurring_risks",
+        "portfolio_health_briefing",
+        "portfolio_review_briefing",
         "check_positions",
         "market_health",
     }
@@ -38,8 +43,10 @@ TOOL_TIMEOUT_SECONDS = int(os.environ.get("AI_MARKET_MCP_TIMEOUT", "120"))
 MAX_QUESTION_LENGTH = 1200
 MAX_REVIEW_NOTE_LENGTH = 500
 MAX_HISTORY_LIMIT = 100
+MAX_PI3_DAYS = 3650
 SNAPSHOT_KINDS = frozenset({"capture", "review", "manual_validation"})
 COMPARISON_BASELINES = frozenset({"previous", "yesterday", "last-review"})
+PI3_REVIEW_BASELINES = frozenset({"previous", "yesterday", "last-review"})
 CONTEXT_SYMBOL_RE = re.compile(r"^[A-Za-z][A-Za-z0-9.\-]{0,14}$")
 
 
@@ -254,6 +261,96 @@ def tool_definitions() -> list[JSON]:
             },
         },
         {
+            "name": "portfolio_trend_briefing",
+            "title": "Portfolio Trend Briefing",
+            "description": (
+                "Run the existing PI-3 portfolio trend CLI using stored snapshots only. "
+                "Read-only local SQLite access. No implicit snapshot capture. "
+                "No broker/provider calls. No trading, order, or action-plan output."
+            ),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "days": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": MAX_PI3_DAYS,
+                        "description": "Optional stored-history lookback in days. Defaults to 7.",
+                    },
+                },
+                "additionalProperties": False,
+            },
+        },
+        {
+            "name": "portfolio_weekly_summary",
+            "title": "Portfolio Weekly Summary",
+            "description": (
+                "Run the existing PI-3 weekly summary CLI using stored snapshots only. "
+                "Read-only local SQLite access. No implicit snapshot capture. "
+                "No broker/provider calls. No trading, order, or action-plan output."
+            ),
+            "inputSchema": {
+                "type": "object",
+                "properties": {},
+                "additionalProperties": False,
+            },
+        },
+        {
+            "name": "portfolio_recurring_risks",
+            "title": "Portfolio Recurring Risks",
+            "description": (
+                "Run the existing PI-3 recurring-risk CLI using stored snapshots only. "
+                "Read-only local SQLite access. No implicit snapshot capture. "
+                "No broker/provider calls. No trading, order, or action-plan output."
+            ),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "days": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": MAX_PI3_DAYS,
+                        "description": "Optional stored-history lookback in days. Defaults to 30.",
+                    },
+                },
+                "additionalProperties": False,
+            },
+        },
+        {
+            "name": "portfolio_health_briefing",
+            "title": "Portfolio Health Briefing",
+            "description": (
+                "Run the existing PI-3 portfolio health CLI using stored snapshots only. "
+                "Read-only local SQLite access. No implicit snapshot capture. "
+                "No broker/provider calls. No trading, order, or action-plan output."
+            ),
+            "inputSchema": {
+                "type": "object",
+                "properties": {},
+                "additionalProperties": False,
+            },
+        },
+        {
+            "name": "portfolio_review_briefing",
+            "title": "Portfolio Review Briefing",
+            "description": (
+                "Run the existing PI-3 portfolio review CLI using stored snapshots only. "
+                "Read-only local SQLite access. No implicit snapshot capture. "
+                "No broker/provider calls. No trading, order, or action-plan output."
+            ),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "baseline": {
+                        "type": "string",
+                        "enum": sorted(PI3_REVIEW_BASELINES),
+                        "description": "Optional review baseline. Defaults to last-review.",
+                    },
+                },
+                "additionalProperties": False,
+            },
+        },
+        {
             "name": "check_positions",
             "title": "Check Portfolio Positions",
             "description": (
@@ -304,6 +401,16 @@ def call_tool(name: str, arguments: Mapping[str, Any] | None, *, runner: Runner 
         )
     if name == "portfolio_change_briefing":
         return portfolio_change_briefing(args.get("baseline"), runner=runner)
+    if name == "portfolio_trend_briefing":
+        return portfolio_trend_briefing(args.get("days"), runner=runner)
+    if name == "portfolio_weekly_summary":
+        return portfolio_weekly_summary(runner=runner)
+    if name == "portfolio_recurring_risks":
+        return portfolio_recurring_risks(args.get("days"), runner=runner)
+    if name == "portfolio_health_briefing":
+        return portfolio_health_briefing(runner=runner)
+    if name == "portfolio_review_briefing":
+        return portfolio_review_briefing(args.get("baseline"), runner=runner)
     if name == "check_positions":
         return check_positions(runner=runner)
     if name == "market_health":
@@ -384,6 +491,54 @@ def portfolio_change_briefing(baseline: Any = None, *, runner: Runner = subproce
 
     command = build_portfolio_compare_command(clean_baseline)
     return _run_existing_portfolio_cli(command, runner=runner)
+
+
+def portfolio_trend_briefing(days: Any = None, *, runner: Runner = subprocess.run) -> ToolResponse:
+    clean_days = _validate_pi3_days(days, default=7)
+    if isinstance(clean_days, ToolResponse):
+        return clean_days
+    return _run_existing_portfolio_cli(
+        build_pi3_portfolio_command("trend", days=clean_days),
+        runner=runner,
+    )
+
+
+def portfolio_weekly_summary(*, runner: Runner = subprocess.run) -> ToolResponse:
+    return _run_existing_portfolio_cli(
+        build_pi3_portfolio_command("weekly-summary"),
+        runner=runner,
+    )
+
+
+def portfolio_recurring_risks(days: Any = None, *, runner: Runner = subprocess.run) -> ToolResponse:
+    clean_days = _validate_pi3_days(days, default=30)
+    if isinstance(clean_days, ToolResponse):
+        return clean_days
+    return _run_existing_portfolio_cli(
+        build_pi3_portfolio_command("recurring-risks", days=clean_days),
+        runner=runner,
+    )
+
+
+def portfolio_health_briefing(*, runner: Runner = subprocess.run) -> ToolResponse:
+    return _run_existing_portfolio_cli(
+        build_pi3_portfolio_command("health"),
+        runner=runner,
+    )
+
+
+def portfolio_review_briefing(
+    baseline: Any = None,
+    *,
+    runner: Runner = subprocess.run,
+) -> ToolResponse:
+    clean_baseline = _validate_pi3_review_baseline(baseline)
+    if isinstance(clean_baseline, ToolResponse):
+        return clean_baseline
+    return _run_existing_portfolio_cli(
+        build_pi3_portfolio_command("review", baseline=clean_baseline),
+        runner=runner,
+    )
 
 
 def market_health(*, runner: Runner = subprocess.run) -> ToolResponse:
@@ -473,6 +628,26 @@ def build_portfolio_compare_command(baseline: str) -> list[str]:
         "--baseline",
         baseline,
     ]
+
+
+def build_pi3_portfolio_command(
+    command_name: str,
+    *,
+    days: int | None = None,
+    baseline: str | None = None,
+) -> list[str]:
+    command = [
+        str(PYTHON),
+        "-m",
+        "ai_market_workstation.cli",
+        "portfolio",
+        command_name,
+    ]
+    if days is not None:
+        command.extend(["--days", str(days)])
+    if baseline is not None:
+        command.extend(["--baseline", baseline])
+    return command
 
 
 def _run_existing_ask(command: Sequence[str], *, runner: Runner = subprocess.run) -> ToolResponse:
@@ -597,6 +772,31 @@ def _validate_comparison_baseline(baseline: Any) -> str | ToolResponse:
         return ToolResponse("baseline must be a string when provided.", is_error=True)
     clean_baseline = baseline.strip()
     if clean_baseline not in COMPARISON_BASELINES:
+        return ToolResponse(
+            "baseline must be one of: last-review, previous, yesterday.",
+            is_error=True,
+        )
+    return clean_baseline
+
+
+def _validate_pi3_days(days: Any, *, default: int) -> int | ToolResponse:
+    if days in (None, ""):
+        return default
+    if isinstance(days, bool) or not isinstance(days, int) or not 1 <= days <= MAX_PI3_DAYS:
+        return ToolResponse(
+            f"days must be an integer between 1 and {MAX_PI3_DAYS}.",
+            is_error=True,
+        )
+    return days
+
+
+def _validate_pi3_review_baseline(baseline: Any) -> str | ToolResponse:
+    if baseline in (None, ""):
+        return "last-review"
+    if not isinstance(baseline, str):
+        return ToolResponse("baseline must be a string when provided.", is_error=True)
+    clean_baseline = baseline.strip()
+    if clean_baseline not in PI3_REVIEW_BASELINES:
         return ToolResponse(
             "baseline must be one of: last-review, previous, yesterday.",
             is_error=True,
