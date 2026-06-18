@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from time import perf_counter
+from typing import Any
 
 from ai_market_workstation.models import (
     AccountSummary,
@@ -35,6 +38,67 @@ from ai_market_workstation.market_session import (
 ACTIVE_CANDLE_STALE_AFTER = timedelta(minutes=10)
 
 
+@dataclass
+class RouterCallRecord:
+    """A single observed router call.
+
+    Records are produced for measurement only; nothing about routing,
+    caching, or call ordering changes when metrics are enabled.
+    """
+
+    capability: ProviderCapability
+    symbol: str | None
+    timeframe: str | None
+    duration: str | None
+    extended_hours: bool | None
+    elapsed_ms: float
+    provider_latency_ms: int
+    cached: bool
+    fallback: bool
+    available: bool
+
+
+@dataclass
+class RouterMetrics:
+    """Measurement collector for router calls.
+
+    The router checks `enabled` before recording; while disabled (the
+    default), instrumentation is a no-op and adds no behavior change.
+    """
+
+    enabled: bool = False
+    records: list[RouterCallRecord] = field(default_factory=list)
+
+    def reset(self) -> None:
+        self.records.clear()
+
+    def call_count(self) -> int:
+        return len(self.records)
+
+    def by_capability(self) -> dict[str, int]:
+        counts: dict[str, int] = {}
+        for record in self.records:
+            counts[record.capability.value] = counts.get(record.capability.value, 0) + 1
+        return counts
+
+    def duplicate_keys(self) -> dict[tuple[Any, ...], int]:
+        """Group calls by (capability, symbol, timeframe, duration, extended_hours)."""
+        counts: dict[tuple[Any, ...], int] = {}
+        for record in self.records:
+            key = (
+                record.capability.value,
+                record.symbol,
+                record.timeframe,
+                record.duration,
+                record.extended_hours,
+            )
+            counts[key] = counts.get(key, 0) + 1
+        return counts
+
+    def total_elapsed_ms(self) -> float:
+        return sum(record.elapsed_ms for record in self.records)
+
+
 class DataRouter:
     """Single access point for market, news, and portfolio data."""
 
@@ -46,6 +110,7 @@ class DataRouter:
         candle_providers: Sequence[CandleProvider] | None = None,
         account_provider: AccountSummaryProvider | None = None,
         health_provider: HealthProvider | None = None,
+        metrics: RouterMetrics | None = None,
     ) -> None:
         self.quote_providers = list(quote_providers)
         self.news_providers = list(news_providers)
@@ -53,16 +118,54 @@ class DataRouter:
         self.candle_providers = list(candle_providers or [])
         self.account_provider = account_provider
         self.health_provider = health_provider
+        self.metrics = metrics or RouterMetrics()
+
+    def _record(
+        self,
+        capability: ProviderCapability,
+        result: ProviderResult,
+        elapsed_ms: float,
+        *,
+        symbol: str | None = None,
+        timeframe: str | None = None,
+        duration: str | None = None,
+        extended_hours: bool | None = None,
+    ) -> None:
+        if not self.metrics.enabled:
+            return
+        self.metrics.records.append(
+            RouterCallRecord(
+                capability=capability,
+                symbol=symbol,
+                timeframe=timeframe,
+                duration=duration,
+                extended_hours=extended_hours,
+                elapsed_ms=elapsed_ms,
+                provider_latency_ms=result.latency_ms,
+                cached=result.cached,
+                fallback=result.is_fallback,
+                available=result.available,
+            )
+        )
 
     def get_quote(self, symbol: str) -> ProviderResult[Quote]:
-        return self._first_available(symbol, ProviderCapability.QUOTE, self.quote_providers)
+        start = perf_counter()
+        result = self._first_available(symbol, ProviderCapability.QUOTE, self.quote_providers)
+        elapsed_ms = (perf_counter() - start) * 1000.0
+        self._record(ProviderCapability.QUOTE, result, elapsed_ms, symbol=symbol)
+        return result
 
     def get_news(self, symbol: str) -> ProviderResult[list[NewsItem]]:
-        return self._first_available(symbol, ProviderCapability.NEWS, self.news_providers)
+        start = perf_counter()
+        result = self._first_available(symbol, ProviderCapability.NEWS, self.news_providers)
+        elapsed_ms = (perf_counter() - start) * 1000.0
+        self._record(ProviderCapability.NEWS, result, elapsed_ms, symbol=symbol)
+        return result
 
     def get_candles(
         self, symbol: str, timeframe: str, extended_hours: bool = True, duration: str = "1 D"
     ) -> ProviderResult[list[Candle]]:
+        start = perf_counter()
         fallback_chain: list[str] = []
         last_result: ProviderResult[list[Candle]] | None = None
         for provider in self.candle_providers:
@@ -70,7 +173,7 @@ class DataRouter:
             result = provider.get_candles(symbol, timeframe, extended_hours=extended_hours, duration=duration)
             last_result = result
             if result.available:
-                return ProviderResult(
+                resolved = ProviderResult(
                     provider=result.provider,
                     capability=result.capability,
                     data=result.data,
@@ -85,14 +188,39 @@ class DataRouter:
                     errors=result.errors,
                     is_fallback=result.is_fallback or len(fallback_chain) > 1,
                 )
+                elapsed_ms = (perf_counter() - start) * 1000.0
+                self._record(
+                    ProviderCapability.CANDLES,
+                    resolved,
+                    elapsed_ms,
+                    symbol=symbol,
+                    timeframe=timeframe,
+                    duration=duration,
+                    extended_hours=extended_hours,
+                )
+                return resolved
         if last_result is None:
             raise ValueError("No candle providers configured")
+        elapsed_ms = (perf_counter() - start) * 1000.0
+        self._record(
+            ProviderCapability.CANDLES,
+            last_result,
+            elapsed_ms,
+            symbol=symbol,
+            timeframe=timeframe,
+            duration=duration,
+            extended_hours=extended_hours,
+        )
         return last_result
 
     def get_account_summary(self) -> ProviderResult[AccountSummary]:
         if self.account_provider is None:
             raise ValueError("No account summary provider configured")
-        return self.account_provider.get_account_summary()
+        start = perf_counter()
+        result = self.account_provider.get_account_summary()
+        elapsed_ms = (perf_counter() - start) * 1000.0
+        self._record(ProviderCapability.ACCOUNT_SUMMARY, result, elapsed_ms)
+        return result
 
     def check_health(self):
         if self.health_provider is None:
@@ -100,10 +228,18 @@ class DataRouter:
         return self.health_provider.check_health()
 
     def get_positions(self) -> ProviderResult[list[Position]]:
-        return self.portfolio_provider.get_positions()
+        start = perf_counter()
+        result = self.portfolio_provider.get_positions()
+        elapsed_ms = (perf_counter() - start) * 1000.0
+        self._record(ProviderCapability.PORTFOLIO, result, elapsed_ms)
+        return result
 
     def get_position(self, symbol: str) -> ProviderResult[Position]:
-        return self.portfolio_provider.get_position(symbol)
+        start = perf_counter()
+        result = self.portfolio_provider.get_position(symbol)
+        elapsed_ms = (perf_counter() - start) * 1000.0
+        self._record(ProviderCapability.POSITION, result, elapsed_ms, symbol=symbol)
+        return result
 
     def get_data_status(
         self,
