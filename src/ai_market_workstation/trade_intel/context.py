@@ -12,6 +12,7 @@ from ai_market_workstation.market_session import (
 from ai_market_workstation.models import (
     AnalysisResult,
     DataStatus,
+    Freshness,
     NewsItem,
 )
 from ai_market_workstation.technical.models import TechnicalAnalysis, TimeframeAnalysis
@@ -204,6 +205,27 @@ def build_session_context(
     current_session = _session_from_price_timestamp(
         analysis.data_status.price.timestamp
     )
+    candles = analysis.data_status.candles
+    if candles is not None and candles.freshness in {
+        Freshness.STALE_CACHE,
+        Freshness.HISTORICAL_ONLY,
+        Freshness.UNAVAILABLE,
+    }:
+        return SessionContext(
+            current_session=current_session,
+            premarket_detected=None,
+            after_hours_detected=None,
+            premarket_change_pct=None,
+            abnormal_move=None,
+            overnight_support=None,
+            overnight_resistance=None,
+            anchor_overlap=None,
+            limitations=(
+                "Extended-hours context is unavailable because candle context "
+                f"is {candles.freshness.value.replace('_', ' ')}.",
+            ),
+        )
+
     extended = analysis.extended_hours
     if extended is None or not analysis.data_status.extended_hours_available:
         return SessionContext(

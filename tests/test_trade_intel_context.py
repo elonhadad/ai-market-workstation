@@ -17,6 +17,7 @@ from ai_market_workstation.models import (  # noqa: E402
     AnalysisRequest,
     Contradiction,
     ExtendedHoursSummary,
+    Freshness,
 )
 from ai_market_workstation.router import RouterMetrics  # noqa: E402
 from ai_market_workstation.trade_intel import (  # noqa: E402
@@ -380,6 +381,32 @@ class SessionContextTests(unittest.TestCase):
         self.assertIsNone(result.after_hours_detected)
         self.assertIsNone(result.abnormal_move)
         self.assertIsNone(result.anchor_overlap)
+
+    def test_historical_candles_do_not_surface_old_session_activity(self) -> None:
+        setup = _setup(
+            SetupKind.BREAKOUT,
+            SetupStatus.PENDING_CONFIRMATION,
+            SetupDirection.BULLISH,
+        )
+        technical = technical_analysis(
+            resistance=price_level(100.3, "resistance"),
+        )
+        structure = build_setup_structure(setup, technical)
+        result = build_session_context(
+            analysis_result(
+                technical=technical,
+                candle_freshness=Freshness.HISTORICAL_ONLY,
+            ),
+            setup,
+            structure,
+        )
+
+        self.assertIsNone(result.premarket_detected)
+        self.assertIsNone(result.after_hours_detected)
+        self.assertIsNone(result.premarket_change_pct)
+        self.assertIsNone(result.abnormal_move)
+        self.assertIsNone(result.anchor_overlap)
+        self.assertIn("historical only", " ".join(result.limitations))
 
     def test_abnormal_premarket_resistance_overlap(self) -> None:
         setup = _setup(
