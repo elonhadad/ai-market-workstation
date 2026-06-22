@@ -12,9 +12,27 @@ from ai_market_workstation.technical.models import (
     TimeframeAlignment,
     TimeframeAnalysis,
 )
+from ai_market_workstation.trade_intel.models import (
+    SetupClassification,
+    SetupDirection,
+    SetupKind,
+    SetupStatus,
+)
 
 _DEFAULT_SUPPORT = object()
 _DEFAULT_RESISTANCE = object()
+
+
+def setup_classification(
+    kind: SetupKind,
+    status: SetupStatus,
+    direction: SetupDirection,
+) -> SetupClassification:
+    return SetupClassification(
+        kind=kind,
+        status=status,
+        direction=direction,
+    )
 
 
 def pattern(

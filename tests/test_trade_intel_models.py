@@ -25,6 +25,7 @@ from ai_market_workstation.trade_intel import (  # noqa: E402
     SetupDirection,
     SetupKind,
     SetupStatus,
+    SetupStructure,
     TradeIntelConfidence,
     TradeIntelRequest,
     TradeIntelResult,
@@ -150,6 +151,40 @@ class TradeIntelContractTests(unittest.TestCase):
         request = TradeIntelRequest(symbol="INTC", question="Is there a setup?")
         with self.assertRaises(FrozenInstanceError):
             request.symbol = "MU"  # type: ignore[misc]
+
+    def test_setup_structure_contract_is_frozen_and_lean(self) -> None:
+        setup = SetupClassification(
+            kind=SetupKind.NONE,
+            status=SetupStatus.NO_CLEAR_SETUP,
+            direction=SetupDirection.NEUTRAL,
+        )
+        structure = SetupStructure(
+            setup=setup,
+            support_anchor=None,
+            resistance_anchor=None,
+            invalidation=InvalidationCondition(
+                anchor_price=None,
+                condition="Invalidation unavailable.",
+                timeframe="unavailable",
+                derivation="unavailable",
+            ),
+            confirmation_needed=("No setup-specific confirmation is available.",),
+        )
+        with self.assertRaises(FrozenInstanceError):
+            structure.confirmation_needed = ()  # type: ignore[misc]
+
+        field_names = {item.name for item in fields(SetupStructure)}
+        self.assertEqual(
+            field_names,
+            {
+                "setup",
+                "support_anchor",
+                "resistance_anchor",
+                "invalidation",
+                "confirmation_needed",
+                "limitations",
+            },
+        )
 
     def test_result_contains_only_mv_tic_fields(self) -> None:
         result_field_names = {item.name for item in fields(TradeIntelResult)}

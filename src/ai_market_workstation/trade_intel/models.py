@@ -164,6 +164,16 @@ class InvalidationCondition:
 
 
 @dataclass(frozen=True)
+class SetupStructure:
+    setup: SetupClassification
+    support_anchor: LevelAnchor | None
+    resistance_anchor: LevelAnchor | None
+    invalidation: InvalidationCondition
+    confirmation_needed: tuple[str, ...]
+    limitations: tuple[str, ...] = field(default_factory=tuple)
+
+
+@dataclass(frozen=True)
 class ConfidenceCap:
     maximum_score: int
     reason: str

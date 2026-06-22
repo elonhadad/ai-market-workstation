@@ -14,6 +14,7 @@ from ai_market_workstation.trade_intel.models import (
     SetupDirection,
     SetupKind,
     SetupStatus,
+    SetupStructure,
     TradeIntelConfidence,
     TradeIntelRequest,
     TradeIntelResult,
@@ -21,6 +22,10 @@ from ai_market_workstation.trade_intel.models import (
     VolumeState,
 )
 from ai_market_workstation.trade_intel.setups import classify_setup
+from ai_market_workstation.trade_intel.structure import (
+    build_setup_structure,
+    extract_level_anchors,
+)
 
 __all__ = [
     "BreakValidation",
@@ -36,10 +41,13 @@ __all__ = [
     "SetupDirection",
     "SetupKind",
     "SetupStatus",
+    "SetupStructure",
     "TradeIntelConfidence",
     "TradeIntelRequest",
     "TradeIntelResult",
     "VolumeConfirmation",
     "VolumeState",
+    "build_setup_structure",
     "classify_setup",
+    "extract_level_anchors",
 ]
