@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import sys
 import unittest
+from datetime import datetime
 from pathlib import Path
 from unittest.mock import patch
 
@@ -27,6 +28,7 @@ from ai_market_workstation.models import (  # noqa: E402
     TechnicalSummary,
 )
 from ai_market_workstation.portfolio import analyze_portfolio_with_router  # noqa: E402
+from ai_market_workstation.market_session import EASTERN  # noqa: E402
 from ai_market_workstation.safety import validate_advisory_text  # noqa: E402
 
 
@@ -267,7 +269,7 @@ class PortfolioAnalyzerTests(unittest.TestCase):
                     note="premarket activity detected; premarket change vs prior-session comparison close +2.00%",
                     prior_session_comparison_close=100.0,
                     premarket_price=102.0,
-                    premarket_price_timestamp="2026-06-13T12:00:00+00:00",
+                    premarket_price_timestamp="2026-06-15T12:00:00+00:00",
                     premarket_change_pct=2.0,
                 ),
             ),
@@ -287,7 +289,7 @@ class PortfolioAnalyzerTests(unittest.TestCase):
                     note="premarket activity detected; premarket change vs prior-session comparison close -1.00%",
                     prior_session_comparison_close=100.0,
                     premarket_price=99.0,
-                    premarket_price_timestamp="2026-06-13T12:00:00+00:00",
+                    premarket_price_timestamp="2026-06-15T12:00:00+00:00",
                     premarket_change_pct=-1.0,
                 ),
             ),
@@ -303,6 +305,7 @@ class PortfolioAnalyzerTests(unittest.TestCase):
                     kind=PortfolioQuestionKind.PREMARKET,
                 ),
                 router,
+                now=datetime(2026, 6, 15, 8, 30, tzinfo=EASTERN),
             )
 
         self.assertIsNotNone(result.session_summary)
@@ -315,6 +318,8 @@ class PortfolioAnalyzerTests(unittest.TestCase):
         self.assertAlmostEqual(result.session_summary.weighted_premarket_move_pct or 0, 0.5)
         self.assertEqual(result.session_summary.weighted_positions_count, 2)
         self.assertAlmostEqual(result.session_summary.weighted_market_value_coverage_pct or 0, 100.0)
+        self.assertEqual(result.session_summary.requested_market_date_et, "2026-06-15")
+        self.assertEqual(result.session_summary.current_date_positions_count, 2)
 
     def test_premarket_weighting_uses_direction_and_excludes_missing_baselines(self) -> None:
         positions = [
@@ -341,7 +346,7 @@ class PortfolioAnalyzerTests(unittest.TestCase):
                     "premarket change vs prior-session comparison close +2.00%",
                     100.0,
                     102.0,
-                    "2026-06-13T12:00:00+00:00",
+                    "2026-06-15T12:00:00+00:00",
                     2.0,
                 ),
             ),
@@ -361,7 +366,7 @@ class PortfolioAnalyzerTests(unittest.TestCase):
                     "premarket change vs prior-session comparison close +3.00%",
                     100.0,
                     103.0,
-                    "2026-06-13T12:00:00+00:00",
+                    "2026-06-15T12:00:00+00:00",
                     3.0,
                 ),
             ),
@@ -378,7 +383,7 @@ class PortfolioAnalyzerTests(unittest.TestCase):
                     "premarket change vs prior-session comparison close unavailable",
                     None,
                     101.0,
-                    "2026-06-13T12:00:00+00:00",
+                    "2026-06-15T12:00:00+00:00",
                     None,
                 ),
             ),
@@ -398,7 +403,7 @@ class PortfolioAnalyzerTests(unittest.TestCase):
                     "premarket change vs prior-session comparison close +10.00%",
                     100.0,
                     110.0,
-                    "2026-06-13T12:00:00+00:00",
+                    "2026-06-15T12:00:00+00:00",
                     10.0,
                 ),
             ),
@@ -414,6 +419,7 @@ class PortfolioAnalyzerTests(unittest.TestCase):
                     kind=PortfolioQuestionKind.PREMARKET,
                 ),
                 router,
+                now=datetime(2026, 6, 15, 8, 30, tzinfo=EASTERN),
             )
 
         summary = result.session_summary
@@ -423,6 +429,62 @@ class PortfolioAnalyzerTests(unittest.TestCase):
         self.assertEqual(summary.biggest_premarket_gainer.symbol, "SHORT")
         self.assertIsNone(summary.biggest_premarket_loser)
         self.assertTrue(any("MISS" in limitation for limitation in summary.limitations))
+
+    def test_stale_premarket_is_excluded_from_current_date_claims(self) -> None:
+        router = FakeRouter(
+            positions_result(
+                [position("OLD", market_value=1000, pnl=25, pnl_pct=2.5)]
+            )
+        )
+        old_analysis = analysis_result(
+            "OLD",
+            prior_session_comparison_close=100.0,
+            prior_session_comparison_close_semantics=(
+                "adjusted_for_splits_and_dividends"
+            ),
+            actual_market_data_type=1,
+            extended_hours=ExtendedHoursSummary(
+                premarket_detected=True,
+                after_hours_detected=True,
+                regular_detected=True,
+                overnight_gap_pct=3.0,
+                overnight_support=98.0,
+                overnight_resistance=106.0,
+                abnormal_move=True,
+                note=(
+                    "premarket activity detected; premarket change vs "
+                    "prior-session comparison close +5.00%"
+                ),
+                prior_session_comparison_close=100.0,
+                premarket_price=105.0,
+                premarket_price_timestamp="2026-06-18T12:00:00+00:00",
+                premarket_change_pct=5.0,
+            ),
+        )
+
+        with patch(
+            "ai_market_workstation.portfolio.analyze_with_router",
+            return_value=old_analysis,
+        ):
+            result = analyze_portfolio_with_router(
+                PortfolioAnalysisRequest(
+                    question="How does premarket look today?",
+                    kind=PortfolioQuestionKind.PREMARKET,
+                ),
+                router,
+                now=datetime(2026, 6, 22, 8, 30, tzinfo=EASTERN),
+            )
+
+        summary = result.session_summary
+        self.assertEqual(summary.requested_market_date_et, "2026-06-22")
+        self.assertEqual(summary.latest_observed_market_date_et, "2026-06-18")
+        self.assertEqual(summary.activity_symbols, ())
+        self.assertEqual(summary.abnormal_symbols, ())
+        self.assertEqual(summary.weighted_positions_count, 0)
+        self.assertIsNone(summary.weighted_premarket_move_pct)
+        self.assertIsNone(summary.biggest_premarket_gainer)
+        self.assertFalse(summary.items[0].session_date_valid)
+        self.assertIn("premarket_movement_unavailable:45", result.confidence.caps_applied)
 
     def test_missing_data_is_disclosed_and_not_treated_as_zero(self) -> None:
         positions = [position("MISS", market_value=0, pnl=0, pnl_pct=0, concentration=0)]

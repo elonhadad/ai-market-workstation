@@ -313,8 +313,36 @@ def _format_portfolio_session_summary(result: PortfolioAnalysisResult) -> str:
 
     if result.request.kind is PortfolioQuestionKind.PREMARKET:
         movement_count = summary.weighted_positions_count
+        market_date = summary.requested_market_date_et or "the current ET market date"
+        if summary.session_started is False:
+            parts = [
+                f"Premarket has not begun for {market_date}; no current-date "
+                "movement is available."
+            ]
+            if summary.latest_observed_market_date_et is not None:
+                parts.append(
+                    "The newest available premarket observations are from "
+                    f"{summary.latest_observed_market_date_et}."
+                )
+            if summary.limitations:
+                parts.append("Limitations: " + _join_clean(summary.limitations) + ".")
+            return " ".join(parts)
+        if movement_count == 0:
+            parts = [
+                f"Current premarket movement is unavailable for {market_date} "
+                f"across {summary.holdings_total} held positions."
+            ]
+            if summary.latest_observed_market_date_et is not None:
+                parts.append(
+                    "The newest available premarket observations are from "
+                    f"{summary.latest_observed_market_date_et}."
+                )
+            if summary.limitations:
+                parts.append("Limitations: " + _join_clean(summary.limitations) + ".")
+            return " ".join(parts)
         parts = [
-            "Premarket movement versus a prior-session comparison close is available for "
+            f"Premarket movement for {market_date} versus a prior-session "
+            "comparison close is available for "
             f"{movement_count}/{summary.holdings_total} held positions."
         ]
         if summary.biggest_premarket_gainer is None:
@@ -405,13 +433,22 @@ def _format_portfolio_session_table(result: PortfolioAnalysisResult) -> str:
             )
         ]
         for item in summary.items:
+            current_date_valid = item.session_date_valid is not False
             lines.append(
                 " | ".join(
                     (
                         item.symbol,
-                        _price_or_unavailable(item.prior_session_comparison_close),
-                        _price_or_unavailable(item.premarket_price),
-                        _pct_or_unavailable(item.premarket_change_pct),
+                        _price_or_unavailable(
+                            item.prior_session_comparison_close
+                            if current_date_valid
+                            else None
+                        ),
+                        _price_or_unavailable(
+                            item.premarket_price if current_date_valid else None
+                        ),
+                        _pct_or_unavailable(
+                            item.premarket_change_pct if current_date_valid else None
+                        ),
                         (
                             format_israel_time(item.premarket_price_timestamp)
                             if item.premarket_price_timestamp
@@ -419,10 +456,10 @@ def _format_portfolio_session_table(result: PortfolioAnalysisResult) -> str:
                         ),
                         _comparison_close_provenance(item),
                         (
-                            f"{_price_or_unavailable(item.overnight_support)}/"
-                            f"{_price_or_unavailable(item.overnight_resistance)}"
+                            f"{_price_or_unavailable(item.overnight_support if current_date_valid else None)}/"
+                            f"{_price_or_unavailable(item.overnight_resistance if current_date_valid else None)}"
                         ),
-                        _yes_no(item.abnormal_move),
+                        _yes_no(item.abnormal_move) if current_date_valid else "unavailable",
                     )
                 )
             )
@@ -458,7 +495,14 @@ def _format_portfolio_session_notes(result: PortfolioAnalysisResult) -> str:
     summary = result.session_summary
     if summary is None or not summary.items:
         return "No session notes are available."
-    return "\n".join(f"- {item.symbol}: {item.note}" for item in summary.items)
+    return "\n".join(
+        (
+            f"- {item.symbol}: {item.note}"
+            if item.session_date_valid is not False
+            else f"- {item.symbol}: {item.session_validation_reason}"
+        )
+        for item in summary.items
+    )
 
 
 def _session_label(value: str) -> str:

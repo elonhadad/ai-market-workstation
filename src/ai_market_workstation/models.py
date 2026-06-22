@@ -435,6 +435,9 @@ class PortfolioSessionItem:
     premarket_price: float | None = None
     premarket_price_timestamp: str | None = None
     premarket_change_pct: float | None = None
+    observed_market_date_et: str | None = None
+    session_date_valid: bool | None = None
+    session_validation_reason: str | None = None
 
 
 @dataclass(frozen=True)
@@ -451,6 +454,10 @@ class PortfolioSessionSummary:
     weighted_premarket_move_pct: float | None = None
     weighted_positions_count: int = 0
     weighted_market_value_coverage_pct: float | None = None
+    requested_market_date_et: str | None = None
+    latest_observed_market_date_et: str | None = None
+    session_started: bool | None = None
+    current_date_positions_count: int = 0
 
 
 @dataclass(frozen=True)

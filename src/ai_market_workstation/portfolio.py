@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
+from datetime import datetime
 
 from ai_market_workstation.analysis import analyze_with_router
 from ai_market_workstation.confidence import confidence_band
@@ -23,6 +24,10 @@ from ai_market_workstation.models import (
     ProviderResult,
 )
 from ai_market_workstation.safety import assert_safe_response
+from ai_market_workstation.session_validation import (
+    latest_session_timestamp,
+    validate_session_data,
+)
 
 PNL_SOURCE_BROKER = "broker_reported"
 PNL_SOURCE_ESTIMATED = "estimated"
@@ -72,6 +77,8 @@ def analyze_portfolio_with_router(
     request: PortfolioAnalysisRequest,
     router,
     memory_store=None,
+    *,
+    now: datetime | None = None,
 ) -> PortfolioAnalysisResult:
     """Analyze current portfolio positions using router data and symbol engine results."""
 
@@ -105,15 +112,20 @@ def analyze_portfolio_with_router(
     assessment_tuple = tuple(assessments)
     rankings = build_portfolio_rankings(assessment_tuple)
     attention = rank_attention_first(assessment_tuple)
-    confidence = _portfolio_confidence(positions_result, assessment_tuple, request.kind)
-    biggest_risk = _first_positive_ranking(rankings.biggest_loss) or (attention[0] if attention else None)
-    strongest = rankings.strongest_technical[0] if rankings.strongest_technical else None
-    attention_first = attention[0] if attention else None
     session_summary = (
-        build_portfolio_session_summary(assessment_tuple, request.kind)
+        build_portfolio_session_summary(assessment_tuple, request.kind, now=now)
         if request.kind in SESSION_QUESTION_KINDS
         else None
     )
+    confidence = _portfolio_confidence(
+        positions_result,
+        assessment_tuple,
+        request.kind,
+        session_summary=session_summary,
+    )
+    biggest_risk = _first_positive_ranking(rankings.biggest_loss) or (attention[0] if attention else None)
+    strongest = rankings.strongest_technical[0] if rankings.strongest_technical else None
+    attention_first = attention[0] if attention else None
     sections = _portfolio_sections(
         assessments=assessment_tuple,
         rankings=rankings,
@@ -166,6 +178,8 @@ def build_portfolio_rankings(
 def build_portfolio_session_summary(
     assessments: Iterable[PortfolioPositionAssessment],
     requested_kind: PortfolioQuestionKind,
+    *,
+    now: datetime | None = None,
 ) -> PortfolioSessionSummary:
     """Aggregate typed per-symbol session fields and covered premarket movement."""
 
@@ -174,6 +188,10 @@ def build_portfolio_session_summary(
     activity_symbols: list[str] = []
     abnormal_symbols: list[str] = []
     limitations: list[str] = []
+    observed_dates: list[str] = []
+    session_started: bool | None = None
+    requested_market_date_et: str | None = None
+    current_date_positions_count = 0
 
     for assessment in assessment_tuple:
         analysis = assessment.analysis
@@ -182,11 +200,51 @@ def build_portfolio_session_summary(
             limitations.append(f"{assessment.symbol}: extended-hours summary unavailable.")
             continue
 
+        candles = (
+            analysis.data_status.candles.data
+            if analysis.data_status.candles is not None
+            else None
+        )
+        observed_timestamp = (
+            extended_hours.premarket_price_timestamp
+            if requested_kind is PortfolioQuestionKind.PREMARKET
+            else latest_session_timestamp(candles, requested_kind)
+        )
+        validation = validate_session_data(
+            observed_timestamp,
+            requested_kind,
+            now=now,
+        )
+        requested_market_date_et = validation.requested_market_date_et
+        session_started = validation.session_started
+        if validation.observed_market_date_et is not None:
+            observed_dates.append(validation.observed_market_date_et)
+        if validation.usable:
+            current_date_positions_count += 1
+        else:
+            limitations.append(f"{assessment.symbol}: {validation.reason}")
+
         item = PortfolioSessionItem(
             symbol=assessment.symbol,
-            premarket_detected=extended_hours.premarket_detected,
-            after_hours_detected=extended_hours.after_hours_detected,
-            regular_detected=extended_hours.regular_detected,
+            premarket_detected=(
+                extended_hours.premarket_detected and validation.usable
+                if requested_kind is PortfolioQuestionKind.PREMARKET
+                else (
+                    extended_hours.premarket_detected and validation.usable
+                    if requested_kind is PortfolioQuestionKind.EXTENDED_HOURS
+                    else extended_hours.premarket_detected
+                )
+            ),
+            after_hours_detected=(
+                extended_hours.after_hours_detected and validation.usable
+                if requested_kind is PortfolioQuestionKind.AFTER_HOURS
+                else (
+                    extended_hours.after_hours_detected and validation.usable
+                    if requested_kind is PortfolioQuestionKind.EXTENDED_HOURS
+                    else extended_hours.after_hours_detected
+                )
+            ),
+            regular_detected=extended_hours.regular_detected and validation.usable,
             overnight_gap_pct=extended_hours.overnight_gap_pct,
             overnight_support=extended_hours.overnight_support,
             overnight_resistance=extended_hours.overnight_resistance,
@@ -198,13 +256,20 @@ def build_portfolio_session_summary(
             premarket_price=assessment.premarket_price,
             premarket_price_timestamp=assessment.premarket_price_timestamp,
             premarket_change_pct=assessment.premarket_change_pct,
+            observed_market_date_et=validation.observed_market_date_et,
+            session_date_valid=validation.usable,
+            session_validation_reason=validation.reason,
         )
         items.append(item)
-        if _item_has_requested_session_activity(item, requested_kind):
+        if validation.usable and _item_has_requested_session_activity(item, requested_kind):
             activity_symbols.append(item.symbol)
-        if item.abnormal_move:
+        if validation.usable and item.abnormal_move:
             abnormal_symbols.append(item.symbol)
-        if requested_kind is PortfolioQuestionKind.PREMARKET and item.premarket_detected:
+        if (
+            requested_kind is PortfolioQuestionKind.PREMARKET
+            and validation.usable
+            and item.premarket_detected
+        ):
             if item.prior_session_comparison_close is None:
                 limitations.append(
                     f"{item.symbol}: prior-session comparison close unavailable; "
@@ -218,6 +283,7 @@ def build_portfolio_session_summary(
         item
         for item in items
         if item.premarket_detected
+        and item.session_date_valid is True
         and item.premarket_change_pct is not None
         and item.prior_session_comparison_close is not None
         and item.prior_session_comparison_close > 0
@@ -265,6 +331,10 @@ def build_portfolio_session_summary(
         weighted_premarket_move_pct=weighted_move,
         weighted_positions_count=len(eligible),
         weighted_market_value_coverage_pct=market_value_coverage,
+        requested_market_date_et=requested_market_date_et,
+        latest_observed_market_date_et=max(observed_dates) if observed_dates else None,
+        session_started=session_started,
+        current_date_positions_count=current_date_positions_count,
     )
 
 
@@ -596,6 +666,8 @@ def _portfolio_confidence(
     positions_result: ProviderResult[list[Position]],
     assessments: tuple[PortfolioPositionAssessment, ...],
     requested_kind: PortfolioQuestionKind,
+    *,
+    session_summary: PortfolioSessionSummary | None = None,
 ) -> PortfolioConfidenceBreakdown:
     if not assessments:
         return PortfolioConfidenceBreakdown(
@@ -637,7 +709,15 @@ def _portfolio_confidence(
         penalties.append("some_support_unavailable:-4")
     if max_stale_risk:
         caps.append("stale_data_in_portfolio:75")
-    movement_available = sum(1 for assessment in assessments if assessment.premarket_change_pct is not None)
+    movement_available = (
+        session_summary.weighted_positions_count
+        if session_summary is not None
+        else sum(
+            1
+            for assessment in assessments
+            if assessment.premarket_change_pct is not None
+        )
+    )
     if requested_kind is PortfolioQuestionKind.PREMARKET:
         if movement_available == 0:
             caps.append("premarket_movement_unavailable:45")

@@ -259,6 +259,10 @@ def session_portfolio_result(kind: PortfolioQuestionKind = PortfolioQuestionKind
         weighted_premarket_move_pct=2.25,
         weighted_positions_count=1,
         weighted_market_value_coverage_pct=71.428,
+        requested_market_date_et="2026-06-14",
+        latest_observed_market_date_et="2026-06-14",
+        session_started=True,
+        current_date_positions_count=1,
     )
     return replace(
         result,
@@ -344,7 +348,7 @@ class PortfolioFormatterTests(unittest.TestCase):
 
         self.assertIn("Portfolio session summary\n", output)
         self.assertIn(
-            "Premarket movement versus a prior-session comparison close is available for 1/3 held positions",
+            "Premarket movement for 2026-06-14 versus a prior-session comparison close is available for 1/3 held positions",
             output,
         )
         self.assertIn("Biggest covered gainer: BROK +2.25%", output)
@@ -372,6 +376,76 @@ class PortfolioFormatterTests(unittest.TestCase):
         self.assertIn("premarket activity detected", output)
         self.assertNotIn("Premarket change vs prior-session comparison close: +0.00%", output)
         self.assertNotIn("Biggest risk\n", output)
+
+    def test_stale_premarket_values_are_not_rendered_as_current(self) -> None:
+        result = session_portfolio_result()
+        stale_item = replace(
+            result.session_summary.items[0],
+            premarket_price_timestamp="2026-06-18T12:00:00+00:00",
+            premarket_price=105.0,
+            premarket_change_pct=5.0,
+            overnight_support=97.0,
+            overnight_resistance=106.0,
+            abnormal_move=True,
+            observed_market_date_et="2026-06-18",
+            session_date_valid=False,
+            session_validation_reason=(
+                "Newest observed premarket data is from 2026-06-18, not 2026-06-22."
+            ),
+        )
+        stale_summary = replace(
+            result.session_summary,
+            items=(stale_item, result.session_summary.items[1]),
+            activity_symbols=(),
+            abnormal_symbols=(),
+            biggest_premarket_gainer=None,
+            weighted_premarket_move_pct=None,
+            weighted_positions_count=0,
+            weighted_market_value_coverage_pct=0.0,
+            requested_market_date_et="2026-06-22",
+            latest_observed_market_date_et="2026-06-18",
+            session_started=True,
+            current_date_positions_count=0,
+        )
+        output = format_portfolio_analysis(
+            replace(result, session_summary=stale_summary)
+        )
+        summary_body = section_body(output, "Portfolio session summary")
+        table_body = section_body(output, "Per-position session table")
+        notes_body = section_body(output, "Session notes")
+
+        self.assertIn(
+            "Current premarket movement is unavailable for 2026-06-22",
+            summary_body,
+        )
+        self.assertIn(
+            "newest available premarket observations are from 2026-06-18",
+            summary_body,
+        )
+        self.assertNotIn("+5.00%", summary_body)
+        self.assertIn("BROK | unavailable | unavailable | unavailable", table_body)
+        self.assertNotIn("105.00", table_body)
+        self.assertNotIn("+5.00%", table_body)
+        self.assertIn("not 2026-06-22", notes_body)
+
+    def test_premarket_before_open_reports_not_started(self) -> None:
+        result = session_portfolio_result()
+        summary = replace(
+            result.session_summary,
+            biggest_premarket_gainer=None,
+            weighted_premarket_move_pct=None,
+            weighted_positions_count=0,
+            requested_market_date_et="2026-06-22",
+            latest_observed_market_date_et="2026-06-18",
+            session_started=False,
+            current_date_positions_count=0,
+        )
+        output = format_portfolio_analysis(replace(result, session_summary=summary))
+
+        self.assertIn(
+            "Premarket has not begun for 2026-06-22; no current-date movement is available",
+            output,
+        )
 
     def test_after_hours_question_filters_detected_activity_without_recomputing_fields(self) -> None:
         output = format_portfolio_analysis(session_portfolio_result(PortfolioQuestionKind.AFTER_HOURS))
