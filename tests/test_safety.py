@@ -11,6 +11,7 @@ from ai_market_workstation.safety import (  # noqa: E402
     assert_safe_response,
     validate_advisory_text,
     validate_no_forbidden_api_names,
+    validate_trade_intel_text,
 )
 from ai_market_workstation.analysis import analyze_with_router, build_mock_router  # noqa: E402
 from ai_market_workstation.models import AnalysisMode, AnalysisRequest  # noqa: E402
@@ -33,6 +34,56 @@ class SafetyTests(unittest.TestCase):
             with self.subTest(text=text):
                 with self.assertRaises(SafetyViolation):
                     validate_advisory_text(text)
+
+    def test_trade_intel_blocks_action_phrases(self) -> None:
+        forbidden = (
+            "Buy.",
+            "Sell here.",
+            "Hold this.",
+            "Hold the position.",
+            "Keep holding.",
+            "Continue holding.",
+            "Add.",
+            "Add to your position.",
+            "Trim the position.",
+            "Enter here.",
+            "Enter the trade.",
+            "Exit here.",
+            "Exit the trade.",
+            "Place an order.",
+            "Set a stop.",
+            "Stop loss at 48.50.",
+            "Use a stop-loss.",
+            "Take profit.",
+            "Use a take-profit.",
+            "Use the target price as an order target.",
+        )
+        for text in forbidden:
+            with self.subTest(text=text):
+                with self.assertRaises(SafetyViolation):
+                    validate_trade_intel_text(text)
+
+    def test_trade_intel_allows_research_language(self) -> None:
+        allowed = (
+            "This is a held symbol.",
+            "The held position has elevated volatility.",
+            "Holding context is unavailable.",
+            "Follow-through confirmation is still needed.",
+            "Invalidation requires a close below support.",
+            "Price must remain above resistance.",
+            "Price must remain below support.",
+            "The setup failed.",
+            "Setup repair requires renewed confirmation.",
+            "Price must hold this level for structural confirmation.",
+            "Lower-timeframe trend must stop weakening.",
+            "Cross-and-hold history is unavailable.",
+            "The session may enter a higher-volatility state.",
+            "Exit conditions are outside this research surface.",
+            "Extended-hours context is unavailable.",
+        )
+        for text in allowed:
+            with self.subTest(text=text):
+                validate_trade_intel_text(text)
 
     def test_blocks_forbidden_api_names_outside_allowlist(self) -> None:
         with self.assertRaises(SafetyViolation):

@@ -38,6 +38,7 @@ from ai_market_workstation.trade_intel.models import (
 
 _DEFAULT_SUPPORT = object()
 _DEFAULT_RESISTANCE = object()
+_DEFAULT_TECHNICAL = object()
 _DEFAULT_NEWS_DATA = object()
 _DEFAULT_NEWS_SUMMARY = object()
 _DEFAULT_EXTENDED_HOURS = object()
@@ -102,7 +103,7 @@ def news_summary(
 
 def analysis_result(
     *,
-    technical: TechnicalAnalysis | None = None,
+    technical: TechnicalAnalysis | None | object = _DEFAULT_TECHNICAL,
     volume_reliable: bool = True,
     news_available: bool = True,
     news_data: list[NewsItem] | None | object = _DEFAULT_NEWS_DATA,
@@ -111,12 +112,14 @@ def analysis_result(
     extended_hours: ExtendedHoursSummary | None | object = _DEFAULT_EXTENDED_HOURS,
     freshness: Freshness = Freshness.REALTIME,
     confidence_score: int = 78,
+    confidence_caps: tuple[str, ...] = (),
     contradictions: tuple[Contradiction, ...] = (),
     narrative_summary: NarrativeSummary | None = None,
     price_timestamp: str = "2026-06-22T14:00:00-04:00",
     data_limitations: tuple[str, ...] = (),
 ) -> AnalysisResult:
-    technical = technical if technical is not None else technical_analysis()
+    if technical is _DEFAULT_TECHNICAL:
+        technical = technical_analysis()
     if news_data is _DEFAULT_NEWS_DATA:
         news_data = []
     if summary is _DEFAULT_NEWS_SUMMARY:
@@ -180,6 +183,7 @@ def analysis_result(
         news=70,
         data=70,
         sector=70,
+        caps_applied=confidence_caps,
     )
     return AnalysisResult(
         symbol="TEST",
@@ -193,7 +197,9 @@ def analysis_result(
         extended_hours=extended_hours,
         narrative_summary=narrative_summary,
         contradictions=contradictions,
-        technical_analysis=technical,
+        technical_analysis=(
+            technical if isinstance(technical, TechnicalAnalysis) else None
+        ),
     )
 
 

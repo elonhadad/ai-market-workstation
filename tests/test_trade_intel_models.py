@@ -15,7 +15,6 @@ from ai_market_workstation.models import (  # noqa: E402
     ProviderResult,
 )
 from ai_market_workstation.trade_intel import (  # noqa: E402
-    BreakValidation,
     CatalystClassification,
     CatalystKind,
     ConfidenceCap,
@@ -250,13 +249,13 @@ class TradeIntelContractTests(unittest.TestCase):
             "setup",
             "support_anchor",
             "resistance_anchor",
-            "break_validation",
             "volume_confirmation",
             "catalyst",
             "session_context",
             "confirmation_needed",
             "invalidation",
             "confidence",
+            "analysis_confidence_caps",
             "data_status",
             "limitations",
             "advisory_note",
@@ -294,15 +293,6 @@ class TradeIntelContractTests(unittest.TestCase):
             setup=setup,
             support_anchor=None,
             resistance_anchor=None,
-            break_validation=BreakValidation(
-                direction=SetupDirection.UNAVAILABLE,
-                anchor=None,
-                status=SetupStatus.UNAVAILABLE,
-                closed_through=None,
-                held_through=None,
-                failed_pattern=None,
-                limitations=("Break validation unavailable.",),
-            ),
             volume_confirmation=VolumeConfirmation(
                 state=VolumeState.UNAVAILABLE,
                 relative_volume=None,
@@ -342,6 +332,7 @@ class TradeIntelContractTests(unittest.TestCase):
                 caps_applied=(ConfidenceCap(40, "Primary candles unavailable."),),
                 reason="Insufficient data for setup classification.",
             ),
+            analysis_confidence_caps=("missing_primary_candles:40",),
             data_status=_data_status(),
             limitations=("MV-TIC failed closed.",),
         )

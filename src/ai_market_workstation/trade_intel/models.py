@@ -212,13 +212,13 @@ class TradeIntelResult:
     setup: SetupClassification
     support_anchor: LevelAnchor | None
     resistance_anchor: LevelAnchor | None
-    break_validation: BreakValidation
     volume_confirmation: VolumeConfirmation
     catalyst: CatalystClassification
     session_context: SessionContext
     confirmation_needed: tuple[str, ...]
     invalidation: InvalidationCondition
     confidence: TradeIntelConfidence
+    analysis_confidence_caps: tuple[str, ...]
     data_status: DataStatus
     limitations: tuple[str, ...] = field(default_factory=tuple)
     advisory_note: str = "This is research context, not an instruction to trade."
