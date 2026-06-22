@@ -233,6 +233,56 @@ class ConfidenceCapTests(unittest.TestCase):
                     tuple(cap.maximum_score for cap in context.confidence.caps_applied),
                 )
 
+    def test_candle_freshness_overrides_quote_freshness_for_setup_cap(self) -> None:
+        setup = _setup(
+            SetupKind.BREAKOUT,
+            SetupStatus.PENDING_CONFIRMATION,
+            SetupDirection.BULLISH,
+        )
+        technical = technical_analysis(
+            resistance=price_level(100.3, "resistance"),
+        )
+        analysis = analysis_result(
+            technical=technical,
+            freshness=Freshness.STALE_CACHE,
+            candle_freshness=Freshness.DELAYED,
+            confidence_score=95,
+        )
+
+        context = _context(setup, technical=technical, analysis=analysis)
+        caps = _caps(context)
+
+        self.assertIn(
+            (70, "Candle context is delayed for this setup type."),
+            caps,
+        )
+        self.assertFalse(
+            any("Price context is stale" in reason for _, reason in caps)
+        )
+
+    def test_stale_candle_context_caps_even_when_quote_is_realtime(self) -> None:
+        setup = _setup(
+            SetupKind.BREAKOUT,
+            SetupStatus.PENDING_CONFIRMATION,
+            SetupDirection.BULLISH,
+        )
+        technical = technical_analysis(
+            resistance=price_level(100.3, "resistance"),
+        )
+        analysis = analysis_result(
+            technical=technical,
+            freshness=Freshness.REALTIME,
+            candle_freshness=Freshness.STALE_CACHE,
+            confidence_score=95,
+        )
+
+        context = _context(setup, technical=technical, analysis=analysis)
+
+        self.assertIn(
+            (55, "Candle context is stale for this setup type."),
+            _caps(context),
+        )
+
     def test_abnormal_anchor_overlap_caps_confidence(self) -> None:
         setup = _setup(
             SetupKind.BREAKOUT,

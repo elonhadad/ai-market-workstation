@@ -12,11 +12,18 @@ from ai_market_workstation.market_session import (  # noqa: E402
     EASTERN,
     MarketSession,
     age_aware_freshness,
+    apply_age_aware_freshness,
     classify_et_time,
     format_israel_time,
     session_for_timestamp,
 )
-from ai_market_workstation.models import Freshness, ProviderCapability  # noqa: E402
+from ai_market_workstation.models import (  # noqa: E402
+    Candle,
+    CostTier,
+    Freshness,
+    ProviderCapability,
+    ProviderResult,
+)
 
 
 class MarketSessionTests(unittest.TestCase):
@@ -73,7 +80,19 @@ class MarketSessionTests(unittest.TestCase):
             ProviderCapability.QUOTE,
             now=now,
         )
-        candles = age_aware_freshness(
+        current_candles = age_aware_freshness(
+            Freshness.HISTORICAL_ONLY,
+            "2026-05-13T13:55:00+00:00",
+            ProviderCapability.CANDLES,
+            now=now,
+        )
+        stale_candles = age_aware_freshness(
+            Freshness.HISTORICAL_ONLY,
+            "2026-05-13T13:30:00+00:00",
+            ProviderCapability.CANDLES,
+            now=now,
+        )
+        historical_candles = age_aware_freshness(
             Freshness.HISTORICAL_ONLY,
             "2026-05-12T20:00:00+00:00",
             ProviderCapability.CANDLES,
@@ -82,7 +101,72 @@ class MarketSessionTests(unittest.TestCase):
 
         self.assertIs(stale, Freshness.STALE_CACHE)
         self.assertIs(recent, Freshness.DELAYED)
-        self.assertIs(candles, Freshness.HISTORICAL_ONLY)
+        self.assertIs(current_candles, Freshness.DELAYED)
+        self.assertIs(stale_candles, Freshness.STALE_CACHE)
+        self.assertIs(historical_candles, Freshness.HISTORICAL_ONLY)
+
+    def test_candle_freshness_uses_latest_bar_not_retrieval_timestamp(self) -> None:
+        result = ProviderResult(
+            provider="fixture",
+            capability=ProviderCapability.CANDLES,
+            data=[
+                Candle(
+                    "INTC",
+                    "5 mins",
+                    "2026-05-13T13:30:00+00:00",
+                    100.0,
+                    101.0,
+                    99.0,
+                    100.5,
+                    1000,
+                    True,
+                )
+            ],
+            timestamp="2026-05-13T14:00:00+00:00",
+            freshness=Freshness.HISTORICAL_ONLY,
+            latency_ms=1,
+            cost_tier=CostTier.PREMIUM_LOCAL,
+            cached=False,
+        )
+
+        adjusted = apply_age_aware_freshness(
+            result,
+            now=datetime(2026, 5, 13, 10, 0, tzinfo=EASTERN),
+        )
+
+        self.assertEqual(adjusted.timestamp, "2026-05-13T13:30:00+00:00")
+        self.assertIs(adjusted.freshness, Freshness.STALE_CACHE)
+
+    def test_unparseable_candle_timestamps_fail_closed(self) -> None:
+        result = ProviderResult(
+            provider="fixture",
+            capability=ProviderCapability.CANDLES,
+            data=[
+                Candle(
+                    "INTC",
+                    "5 mins",
+                    "not-a-timestamp",
+                    100.0,
+                    101.0,
+                    99.0,
+                    100.5,
+                    1000,
+                    True,
+                )
+            ],
+            timestamp="2026-05-13T14:00:00+00:00",
+            freshness=Freshness.HISTORICAL_ONLY,
+            latency_ms=1,
+            cost_tier=CostTier.PREMIUM_LOCAL,
+            cached=False,
+        )
+
+        adjusted = apply_age_aware_freshness(
+            result,
+            now=datetime(2026, 5, 13, 10, 0, tzinfo=EASTERN),
+        )
+
+        self.assertIs(adjusted.freshness, Freshness.STALE_CACHE)
 
     def test_formats_provider_timestamp_as_israel_time(self) -> None:
         formatted = format_israel_time("2026-06-12T12:15:00+00:00")

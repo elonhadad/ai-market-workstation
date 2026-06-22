@@ -5,6 +5,7 @@ from __future__ import annotations
 from ai_market_workstation.models import (
     AnalysisMode,
     AnalysisResult,
+    Candle,
     ConfidenceBreakdown,
     Contradiction,
     CostTier,
@@ -111,6 +112,7 @@ def analysis_result(
     extended_hours_available: bool = True,
     extended_hours: ExtendedHoursSummary | None | object = _DEFAULT_EXTENDED_HOURS,
     freshness: Freshness = Freshness.REALTIME,
+    candle_freshness: Freshness | None = None,
     confidence_score: int = 78,
     confidence_caps: tuple[str, ...] = (),
     contradictions: tuple[Contradiction, ...] = (),
@@ -168,9 +170,46 @@ def analysis_result(
         cached=False,
         errors=() if news_available else ("News unavailable.",),
     )
+    candle_result = None
+    if candle_freshness is not None:
+        candle_result = ProviderResult(
+            provider="fixture",
+            capability=ProviderCapability.CANDLES,
+            data=[
+                Candle(
+                    symbol="TEST",
+                    timeframe="5m",
+                    timestamp="2026-06-22T13:55:00-04:00",
+                    open=99.0,
+                    high=100.0,
+                    low=98.5,
+                    close=99.5,
+                    volume=900,
+                    extended_hours=True,
+                ),
+                Candle(
+                    symbol="TEST",
+                    timeframe="5m",
+                    timestamp="2026-06-22T14:00:00-04:00",
+                    open=99.5,
+                    high=100.5,
+                    low=99.0,
+                    close=100.0,
+                    volume=1000,
+                    extended_hours=True,
+                ),
+            ],
+            timestamp="2026-06-22T14:00:00-04:00",
+            freshness=candle_freshness,
+            latency_ms=1,
+            cost_tier=CostTier.CACHE,
+            cached=False,
+            errors=(),
+        )
     data_status = DataStatus(
         price=quote_result,
         news=news_result,
+        candles=candle_result,
         volume_reliable=volume_reliable,
         quote_extended_hours_available=extended_hours_available,
         candle_extended_hours_available=extended_hours_available,

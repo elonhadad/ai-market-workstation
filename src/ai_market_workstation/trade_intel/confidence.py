@@ -109,28 +109,28 @@ def compute_trade_intel_confidence(
             )
         )
 
-    freshness = analysis.data_status.price.freshness
-    if freshness is Freshness.UNAVAILABLE or not analysis.data_status.price.available:
-        caps.append(ConfidenceCap(30, "Price data is unavailable."))
+    freshness, freshness_label, freshness_available = _setup_freshness(analysis)
+    if freshness is Freshness.UNAVAILABLE or not freshness_available:
+        caps.append(ConfidenceCap(30, f"{freshness_label} data is unavailable."))
     elif freshness is Freshness.HISTORICAL_ONLY:
         caps.append(
             ConfidenceCap(
                 _freshness_cap(setup, directional=50, range_setup=55, no_clear=60),
-                "Price context is historical-only for this setup type.",
+                f"{freshness_label} context is historical-only for this setup type.",
             )
         )
     elif freshness is Freshness.STALE_CACHE:
         caps.append(
             ConfidenceCap(
                 _freshness_cap(setup, directional=55, range_setup=65, no_clear=70),
-                "Price context is stale for this setup type.",
+                f"{freshness_label} context is stale for this setup type.",
             )
         )
     elif freshness is Freshness.DELAYED:
         caps.append(
             ConfidenceCap(
                 _freshness_cap(setup, directional=70, range_setup=80, no_clear=85),
-                "Price context is delayed for this setup type.",
+                f"{freshness_label} context is delayed for this setup type.",
             )
         )
 
@@ -282,6 +282,16 @@ def _freshness_cap(
     if setup.kind is SetupKind.RANGE:
         return range_setup
     return no_clear
+
+
+def _setup_freshness(
+    analysis: AnalysisResult,
+) -> tuple[Freshness, str, bool]:
+    candles = analysis.data_status.candles
+    if analysis.technical_analysis is not None and candles is not None:
+        return candles.freshness, "Candle", candles.available
+    price = analysis.data_status.price
+    return price.freshness, "Price", price.available
 
 
 def _has_active_session_staleness(analysis: AnalysisResult) -> bool:

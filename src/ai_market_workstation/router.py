@@ -12,6 +12,7 @@ from ai_market_workstation.models import (
     AccountSummary,
     Candle,
     DataStatus,
+    Freshness,
     NewsItem,
     Position,
     ProvenanceEntry,
@@ -253,7 +254,7 @@ class DataRouter:
         candles = apply_age_aware_freshness(candles, now=now) if candles else None
         limitations: list[str] = []
         quote = price.data
-        volume_reliable = bool(quote and quote.volume and not price.is_fallback)
+        volume_reliable = _candle_volume_reliable(candles)
         quote_extended_hours_available = bool(quote and quote.extended_hours_available)
         candle_extended_hours_available = bool(
             candles and candles.data and any(candle.extended_hours for candle in candles.data)
@@ -390,3 +391,26 @@ def active_candle_staleness_warning(candles: Sequence[Candle] | None, *, now: da
 
     minutes = int(age.total_seconds() // 60)
     return f"Latest candle is {minutes} minutes old during {session.value}; active-session data may be stale."
+
+
+def _candle_volume_reliable(
+    candles: ProviderResult[list[Candle]] | None,
+) -> bool:
+    if (
+        candles is None
+        or not candles.available
+        or candles.data is None
+        or candles.freshness
+        not in {
+            Freshness.REALTIME,
+            Freshness.DELAYED,
+            Freshness.RECENT_CACHE,
+        }
+        or len(candles.data) < 2
+    ):
+        return False
+
+    latest = candles.data[-1]
+    if latest.volume <= 0:
+        return False
+    return any(candle.volume > 0 for candle in candles.data[:-1])

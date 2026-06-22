@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import sys
 import unittest
+from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 
@@ -135,6 +136,89 @@ class RouterTests(unittest.TestCase):
         limitations = " ".join(status.limitations)
         self.assertNotIn("during regular", limitations)
         self.assertNotIn("active-session data may be stale", limitations)
+
+    def test_volume_reliability_uses_current_candle_volume_not_quote_volume(self) -> None:
+        router = build_mock_router()
+        original_quote = router.get_quote("INTC")
+        quote = replace(
+            original_quote,
+            data=replace(original_quote.data, volume=None),
+        )
+        candles = ProviderResult(
+            provider="ibkr",
+            capability=ProviderCapability.CANDLES,
+            data=[
+                Candle("INTC", "5 mins", "2026-06-12T09:50:00-04:00", 100, 101, 99, 100, 900, True),
+                Candle("INTC", "5 mins", "2026-06-12T09:55:00-04:00", 100, 102, 100, 101, 1200, True),
+            ],
+            timestamp="2026-06-12T10:00:00-04:00",
+            freshness=Freshness.HISTORICAL_ONLY,
+            latency_ms=1,
+            cost_tier=CostTier.PREMIUM_LOCAL,
+            cached=False,
+        )
+
+        status = router.get_data_status(
+            quote,
+            router.get_news("INTC"),
+            candles,
+            now=datetime(2026, 6, 12, 10, 0, tzinfo=EASTERN),
+        )
+
+        self.assertTrue(status.volume_reliable)
+        self.assertNotIn("Volume confirmation is incomplete.", status.limitations)
+
+    def test_volume_reliability_fails_closed_when_latest_candle_volume_is_missing(self) -> None:
+        router = build_mock_router()
+        candles = ProviderResult(
+            provider="ibkr",
+            capability=ProviderCapability.CANDLES,
+            data=[
+                Candle("INTC", "5 mins", "2026-06-12T09:50:00-04:00", 100, 101, 99, 100, 900, True),
+                Candle("INTC", "5 mins", "2026-06-12T09:55:00-04:00", 100, 102, 100, 101, 0, True),
+            ],
+            timestamp="2026-06-12T09:55:00-04:00",
+            freshness=Freshness.HISTORICAL_ONLY,
+            latency_ms=1,
+            cost_tier=CostTier.PREMIUM_LOCAL,
+            cached=False,
+        )
+
+        status = router.get_data_status(
+            router.get_quote("INTC"),
+            router.get_news("INTC"),
+            candles,
+            now=datetime(2026, 6, 12, 10, 0, tzinfo=EASTERN),
+        )
+
+        self.assertFalse(status.volume_reliable)
+        self.assertIn("Volume confirmation is incomplete.", status.limitations)
+
+    def test_volume_reliability_fails_closed_for_stale_candles(self) -> None:
+        router = build_mock_router()
+        candles = ProviderResult(
+            provider="ibkr",
+            capability=ProviderCapability.CANDLES,
+            data=[
+                Candle("INTC", "5 mins", "2026-06-12T08:50:00-04:00", 100, 101, 99, 100, 900, True),
+                Candle("INTC", "5 mins", "2026-06-12T09:00:00-04:00", 100, 102, 100, 101, 1200, True),
+            ],
+            timestamp="2026-06-12T10:00:00-04:00",
+            freshness=Freshness.HISTORICAL_ONLY,
+            latency_ms=1,
+            cost_tier=CostTier.PREMIUM_LOCAL,
+            cached=False,
+        )
+
+        status = router.get_data_status(
+            router.get_quote("INTC"),
+            router.get_news("INTC"),
+            candles,
+            now=datetime(2026, 6, 12, 10, 0, tzinfo=EASTERN),
+        )
+
+        self.assertIs(status.candles.freshness, Freshness.STALE_CACHE)
+        self.assertFalse(status.volume_reliable)
 
 
 if __name__ == "__main__":

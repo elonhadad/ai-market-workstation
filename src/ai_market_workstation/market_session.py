@@ -104,10 +104,22 @@ def apply_age_aware_freshness(
     result: ProviderResult[T],
     now: datetime | None = None,
 ) -> ProviderResult[T]:
-    adjusted = age_aware_freshness(result.freshness, result.timestamp, result.capability, now=now)
-    if adjusted is result.freshness:
+    timestamp = result.timestamp
+    if result.capability is ProviderCapability.CANDLES:
+        candle_timestamp = _latest_candle_timestamp(result.data)
+        if result.data and candle_timestamp is None:
+            return replace(result, freshness=Freshness.STALE_CACHE)
+        timestamp = candle_timestamp or timestamp
+
+    adjusted = age_aware_freshness(
+        result.freshness,
+        timestamp,
+        result.capability,
+        now=now,
+    )
+    if adjusted is result.freshness and timestamp == result.timestamp:
         return result
-    return replace(result, freshness=adjusted)
+    return replace(result, freshness=adjusted, timestamp=timestamp)
 
 
 def age_aware_freshness(
@@ -119,8 +131,6 @@ def age_aware_freshness(
 ) -> Freshness:
     if freshness is Freshness.UNAVAILABLE:
         return freshness
-    if capability is ProviderCapability.CANDLES or freshness is Freshness.HISTORICAL_ONLY:
-        return Freshness.HISTORICAL_ONLY if freshness is not Freshness.UNAVAILABLE else freshness
 
     parsed = parse_timestamp_to_eastern(timestamp)
     if parsed is None:
@@ -131,6 +141,14 @@ def age_aware_freshness(
     if age < timedelta(0):
         age = timedelta(0)
 
+    if capability is ProviderCapability.CANDLES:
+        return _candle_freshness(
+            freshness,
+            age,
+            classify_et_time(current),
+        )
+    if freshness is Freshness.HISTORICAL_ONLY:
+        return freshness
     if capability is ProviderCapability.NEWS:
         return _news_freshness(freshness, age)
     if capability is ProviderCapability.QUOTE:
@@ -150,6 +168,30 @@ def _quote_freshness(freshness: Freshness, age: timedelta, session: MarketSessio
     return Freshness.STALE_CACHE
 
 
+def _candle_freshness(
+    freshness: Freshness,
+    age: timedelta,
+    session: MarketSession,
+) -> Freshness:
+    if freshness is Freshness.STALE_CACHE:
+        return Freshness.STALE_CACHE
+    if freshness is Freshness.RECENT_CACHE:
+        if session is MarketSession.CLOSED and age > timedelta(hours=4):
+            return Freshness.HISTORICAL_ONLY
+        return Freshness.RECENT_CACHE
+    if session is MarketSession.CLOSED:
+        if age <= timedelta(hours=4):
+            return Freshness.RECENT_CACHE
+        return Freshness.HISTORICAL_ONLY
+    if freshness is Freshness.REALTIME and age <= timedelta(minutes=2):
+        return Freshness.REALTIME
+    if age <= timedelta(minutes=20):
+        return Freshness.DELAYED
+    if age <= timedelta(hours=4):
+        return Freshness.STALE_CACHE
+    return Freshness.HISTORICAL_ONLY
+
+
 def _news_freshness(freshness: Freshness, age: timedelta) -> Freshness:
     if age <= timedelta(hours=24):
         return freshness
@@ -164,3 +206,18 @@ def _generic_freshness(freshness: Freshness, age: timedelta) -> Freshness:
     if age <= timedelta(hours=4):
         return Freshness.RECENT_CACHE
     return Freshness.STALE_CACHE
+
+
+def _latest_candle_timestamp(data: object) -> str | None:
+    if not isinstance(data, list):
+        return None
+
+    parsed = [
+        (timestamp, value)
+        for item in data
+        if isinstance((value := getattr(item, "timestamp", None)), str)
+        and (timestamp := parse_timestamp_to_eastern(value)) is not None
+    ]
+    if not parsed:
+        return None
+    return max(parsed, key=lambda item: item[0])[1]
