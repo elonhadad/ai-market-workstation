@@ -16,6 +16,13 @@ from model memory.
 
 Use the `ai_market_workstation` MCP server tools:
 
+- `ask_market(question, context_symbol?)` and `portfolio_briefing(question?)`
+  both delegate natural-language questions to the same completed
+  question-aware workstation flow. It routes symbol setup/invalidation,
+  comparison, PI-1 current state, PI-2 historical change, PI-3
+  trend/review/health/recurrence/weekly, and session questions automatically.
+  Prefer `portfolio_briefing` for portfolio-oriented wording and `ask_market`
+  for symbol-oriented wording; either must preserve the engine-selected route.
 - `portfolio_briefing(question?)` for portfolio-level risk, ranking, strength,
   weakness, attention-first, support-proximity, premarket, after-hours,
   extended-hours activity, and latest-session questions.
@@ -44,8 +51,6 @@ Use the `ai_market_workstation` MCP server tools:
   portfolio snapshot metadata.
 - `check_positions()` for raw portfolio position rows, holdings, market value,
   average cost, and PnL inventory questions.
-- `ask_market(question, context_symbol?)` for single-symbol/ticker/current-market
-  questions.
 - `market_health()` when the user asks whether the workstation/tool connection
   is available.
 
@@ -63,8 +68,9 @@ conversation, pass that ticker as `context_symbol`.
 - Do not assert rank movement, improvement, or deterioration without snapshot
   evidence from the tool output. If no prior portfolio snapshot is available,
   say rank movement is unavailable.
-- Do not use PI-1 `portfolio_briefing` for stored change-over-time questions
-  when `portfolio_change_briefing` is available.
+- Do not force stored change-over-time questions into PI-1. Preserve the
+  question-aware route selected by `portfolio_briefing` or use the dedicated
+  PI-2/PI-3 tool when explicit baseline/lookback parameters are needed.
 - Do not capture a portfolio snapshot unless the user explicitly asks for it.
 - Treat `capture_portfolio_snapshot` as a local SQLite history write only, not a
   broker-side write.

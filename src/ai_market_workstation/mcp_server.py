@@ -23,22 +23,21 @@ PYTHON = Path(os.environ.get("AI_MARKET_WORKSTATION_PYTHON", REPO_ROOT / ".venv"
 DEFAULT_CONFIG = REPO_ROOT / "config" / "providers.yaml"
 DEFAULT_PROVIDERS = "configured"
 DEFAULT_PORTFOLIO_QUESTION = "What is my biggest risk right now?"
-TOOL_NAMES = frozenset(
-    {
-        "ask_market",
-        "portfolio_briefing",
-        "capture_portfolio_snapshot",
-        "portfolio_history_status",
-        "portfolio_change_briefing",
-        "portfolio_trend_briefing",
-        "portfolio_weekly_summary",
-        "portfolio_recurring_risks",
-        "portfolio_health_briefing",
-        "portfolio_review_briefing",
-        "check_positions",
-        "market_health",
-    }
+TOOL_NAMES_IN_ORDER = (
+    "ask_market",
+    "portfolio_briefing",
+    "capture_portfolio_snapshot",
+    "portfolio_history_status",
+    "portfolio_change_briefing",
+    "portfolio_trend_briefing",
+    "portfolio_weekly_summary",
+    "portfolio_recurring_risks",
+    "portfolio_health_briefing",
+    "portfolio_review_briefing",
+    "check_positions",
+    "market_health",
 )
+TOOL_NAMES = frozenset(TOOL_NAMES_IN_ORDER)
 TOOL_TIMEOUT_SECONDS = int(os.environ.get("AI_MARKET_MCP_TIMEOUT", "120"))
 MAX_QUESTION_LENGTH = 1200
 MAX_REVIEW_NOTE_LENGTH = 500
@@ -144,9 +143,10 @@ def tool_definitions() -> list[JSON]:
             "title": "Ask Market Workstation",
             "description": (
                 "Ask the local AI Market Workstation a read-only market question. "
-                "Use for stock/ticker analysis, current market, premarket, after-hours, "
-                "quote, candle, symbol risk, and catalyst questions. The result is the engine "
-                "output and must remain the source of truth."
+                "Uses the completed question-aware ask flow for symbol analysis, MV-TIC, "
+                "multi-symbol comparison, portfolio current state, stored-history change, "
+                "PI-3 trend/review/health/recurrence, and session questions. The result is "
+                "the engine output and must remain the source of truth."
             ),
             "inputSchema": {
                 "type": "object",
@@ -170,10 +170,11 @@ def tool_definitions() -> list[JSON]:
             "name": "portfolio_briefing",
             "title": "Portfolio Briefing",
             "description": (
-                "Run a read-only PI-1 portfolio briefing through the existing workstation ask flow. "
-                "Use for portfolio-level risk, ranking, strength, weakness, support proximity, "
-                "attention-first, premarket, after-hours, extended-hours activity, and "
-                "what-changed questions. This returns engine output and does not call providers directly."
+                "Run a read-only portfolio question through the same completed question-aware "
+                "workstation ask flow as ask_market. Current-state questions reach PI-1; "
+                "historical change reaches PI-2; trend, review, health, recurrence, and weekly "
+                "questions reach PI-3; premarket, after-hours, and extended-hours questions "
+                "reach the session workflow."
             ),
             "inputSchema": {
                 "type": "object",
@@ -444,7 +445,7 @@ def portfolio_briefing(question: Any = None, *, runner: Runner = subprocess.run)
         if isinstance(clean_question, ToolResponse):
             return clean_question
 
-    command = build_ask_command(clean_question, force_portfolio=True)
+    command = build_ask_command(clean_question)
     return _run_existing_ask(command, runner=runner)
 
 

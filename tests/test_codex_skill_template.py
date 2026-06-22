@@ -8,6 +8,16 @@ TEMPLATE = Path("docs/templates/codex-market-workstation-skill/SKILL.md")
 
 
 class CodexSkillTemplateTests(unittest.TestCase):
+    def test_primary_tools_share_question_aware_routing(self) -> None:
+        text = TEMPLATE.read_text()
+
+        self.assertIn(
+            "both delegate natural-language questions to the same completed",
+            text,
+        )
+        self.assertIn("question-aware workstation flow", text)
+        self.assertIn("either must preserve the engine-selected route", text)
+
     def test_ticker_bearing_portfolio_prompts_use_portfolio_briefing(self) -> None:
         text = TEMPLATE.read_text()
 

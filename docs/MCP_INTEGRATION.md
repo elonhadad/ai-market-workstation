@@ -35,9 +35,11 @@ existing CLI paths and returns that output.
 
 ### `ask_market(question, context_symbol?)`
 
-Use for stock/ticker questions, current-market questions, premarket or
-after-hours checks, catalyst questions, quote/candle context, and single-symbol
-risk reads.
+Use for natural-language workstation questions. It delegates to the completed
+question-aware `ask` path, which can route to general symbol analysis, MV-TIC,
+multi-symbol comparison, PI-1 current-state portfolio analysis, PI-2 stored
+change, PI-3 trend/review/health/recurrence/weekly workflows, or current-session
+analysis.
 
 Examples:
 
@@ -49,11 +51,11 @@ Is this breakdown dangerous or noise? context_symbol=INTC
 
 ### `portfolio_briefing(question?)`
 
-Use for portfolio-level risk, ranking, strength, weakness, attention-first,
-support-proximity, premarket, after-hours, extended-hours activity, and
-latest-session context questions. This tool delegates to the existing `ask`
-interaction flow, which routes portfolio-level prompts to the PI-1 portfolio
-analyzer.
+Use for portfolio-oriented natural-language questions. This tool delegates to
+the same completed question-aware `ask` interaction flow as `ask_market`; it no
+longer forces every question into PI-1. Current-state questions route to PI-1,
+historical change to PI-2, trend/review/health/recurrence/weekly questions to
+PI-3, and premarket/after-hours questions to the session workflow.
 
 If `question` is omitted, the MCP server uses:
 
@@ -73,12 +75,9 @@ Which holdings have after-hours activity?
 What changed since yesterday?
 ```
 
-Historical change questions that require stored snapshots should use
-`portfolio_change_briefing`, not PI-1 `portfolio_briefing`.
-Plain "What changed since yesterday?" remains a PI-2
-`portfolio_change_briefing(baseline="yesterday")` request. Use PI-3 tools only
-when the user asks for trend, weekly, recurring, health, review, or broader
-multi-snapshot analysis.
+The dedicated PI-2 and PI-3 MCP tools remain available for callers that already
+know the exact workflow or need explicit baseline/lookback parameters. They do
+not add separate routing ownership.
 
 ### `capture_portfolio_snapshot(snapshot_kind?, review_note?)`
 

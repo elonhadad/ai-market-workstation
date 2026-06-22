@@ -98,10 +98,10 @@ class McpCommandTests(unittest.TestCase):
         self.assertIn("Rank my holdings by risk", command)
         self.assertIn("--providers", command)
         self.assertIn("configured", command)
-        self.assertIn("--force-portfolio", command)
+        self.assertNotIn("--force-portfolio", command)
         self.assertNotIn("ibkr", command)
 
-    def test_portfolio_briefing_with_ticker_bearing_question_forces_portfolio(self) -> None:
+    def test_portfolio_briefing_with_ticker_bearing_question_uses_question_aware_route(self) -> None:
         runner = FakeRunner(stdout="Portfolio summary\nportfolio output")
 
         result = mcp_server.portfolio_briefing("Has RGTI moved up in risk ranking?", runner=runner)
@@ -109,7 +109,7 @@ class McpCommandTests(unittest.TestCase):
         self.assertFalse(result.is_error)
         command = runner.calls[0]["command"]
         self.assertIn("Has RGTI moved up in risk ranking?", command)
-        self.assertIn("--force-portfolio", command)
+        self.assertNotIn("--force-portfolio", command)
         self.assertIn("Portfolio summary", result.text)
 
     def test_portfolio_briefing_with_ticker_question_returns_portfolio_output(self) -> None:
@@ -117,7 +117,9 @@ class McpCommandTests(unittest.TestCase):
             result = mcp_server.portfolio_briefing("Has RGTI moved up in risk ranking?")
 
         self.assertFalse(result.is_error)
-        self.assertIn("Portfolio summary", result.text)
+        self.assertIn("Answer:", result.text)
+        self.assertIn("Confidence:", result.text)
+        self.assertIn("Limitations:", result.text)
         self.assertNotIn("Fast read", result.text)
 
     def test_portfolio_briefing_defaults_when_question_missing(self) -> None:
@@ -127,7 +129,7 @@ class McpCommandTests(unittest.TestCase):
 
         command = runner.calls[0]["command"]
         self.assertIn("What is my biggest risk right now?", command)
-        self.assertIn("--force-portfolio", command)
+        self.assertNotIn("--force-portfolio", command)
         self.assertNotIn("ibkr", command)
 
     def test_portfolio_briefing_rejects_invalid_question(self) -> None:
@@ -154,7 +156,7 @@ class McpCommandTests(unittest.TestCase):
 
         self.assertIn("premarket", description)
         self.assertIn("after-hours", description)
-        self.assertIn("extended-hours activity", description)
+        self.assertIn("extended-hours", description)
 
     def test_capture_portfolio_snapshot_builds_existing_cli_command(self) -> None:
         runner = FakeRunner(stdout="Portfolio snapshot captured\nSnapshot id: 1")
@@ -497,7 +499,7 @@ class McpProtocolTests(unittest.TestCase):
 
         command = runner.calls[0]["command"]
         self.assertIn("What is my biggest risk right now?", command)
-        self.assertIn("--force-portfolio", command)
+        self.assertNotIn("--force-portfolio", command)
         result = response["result"]
         self.assertFalse(result["isError"])
         self.assertEqual(result["content"], [{"type": "text", "text": "portfolio output"}])
