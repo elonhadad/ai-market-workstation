@@ -20,6 +20,7 @@ from ai_market_workstation.trade_intel.models import (
     VolumeConfirmation,
     VolumeState,
 )
+from ai_market_workstation.trade_intel.setups import classify_setup
 
 __all__ = [
     "BreakValidation",
@@ -40,4 +41,5 @@ __all__ = [
     "TradeIntelResult",
     "VolumeConfirmation",
     "VolumeState",
+    "classify_setup",
 ]
