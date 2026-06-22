@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -208,11 +209,15 @@ class InteractionRoutingTests(unittest.TestCase):
                 self.assertEqual(plan.intent, InteractionIntent.PORTFOLIO_ANALYSIS)
                 self.assertEqual(plan.symbols, ())
 
-    def test_portfolio_change_prompt_routes_to_portfolio_analysis(self) -> None:
+    def test_portfolio_change_prompt_routes_to_portfolio_history(self) -> None:
         plan = route_query("What changed since yesterday?")
 
-        self.assertEqual(plan.intent, InteractionIntent.PORTFOLIO_ANALYSIS)
+        self.assertEqual(plan.intent, InteractionIntent.PORTFOLIO_HISTORY)
         self.assertEqual(plan.symbols, ())
+        self.assertIs(
+            plan.routing_destination,
+            interaction_module.RoutingDestination.PI2_CHANGE_HISTORY,
+        )
 
     def test_portfolio_session_prompts_route_to_portfolio_analysis(self) -> None:
         cases = (
@@ -229,11 +234,11 @@ class InteractionRoutingTests(unittest.TestCase):
                 self.assertEqual(plan.intent, InteractionIntent.PORTFOLIO_ANALYSIS)
                 self.assertEqual(plan.symbols, ())
 
-    def test_ticker_bearing_portfolio_question_routes_to_symbol_analysis_normally(self) -> None:
+    def test_ticker_bearing_rank_movement_routes_to_portfolio_history(self) -> None:
         plan = route_query("Has RGTI moved up in risk ranking?")
 
-        self.assertEqual(plan.intent, InteractionIntent.ANALYSIS)
-        self.assertEqual(plan.symbols, ("RGTI",))
+        self.assertEqual(plan.intent, InteractionIntent.PORTFOLIO_HISTORY)
+        self.assertEqual(plan.symbols, ())
 
     def test_forced_portfolio_route_bypasses_symbol_detection(self) -> None:
         plan = force_portfolio_query("Has RGTI moved up in risk ranking?")
@@ -443,13 +448,22 @@ class InteractionExecutionTests(unittest.TestCase):
         self.assertNotIn("moved up in risk ranking", result.output.lower())
         self.assertNotIn("rank movement", result.output.lower())
 
-    def test_unforced_same_question_remains_symbol_analysis(self) -> None:
-        result = run_interaction("Has RGTI moved up in risk ranking?", providers="mock")
+    def test_unforced_rank_change_question_uses_history_and_fails_closed_without_db(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "missing.sqlite"
+            result = run_interaction(
+                "Has RGTI moved up in risk ranking?",
+                providers="mock",
+                history_db_path=db_path,
+            )
+            exists_after = db_path.exists()
 
-        self.assertEqual(result.plan.intent, InteractionIntent.ANALYSIS)
-        self.assertEqual(result.plan.symbols, ("RGTI",))
+        self.assertEqual(result.plan.intent, InteractionIntent.PORTFOLIO_HISTORY)
+        self.assertEqual(result.plan.symbols, ())
         self.assertIsNone(result.portfolio_result)
-        self.assertIn("Fast read", result.output)
+        self.assertIsNotNone(result.temporal_result)
+        self.assertIn("history-unavailable", result.output)
+        self.assertFalse(exists_after)
 
     def test_configured_degraded_positions_do_not_use_mock_portfolio(self) -> None:
         result = run_interaction("Check my positions", providers="configured", degraded=True)

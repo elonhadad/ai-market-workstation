@@ -69,6 +69,14 @@ class RoutingContractRegistryTests(unittest.TestCase):
                 RoutingOwner.PI2,
                 RoutingDestination.PI2_CHANGE_HISTORY,
             ),
+            QuestionCategory.PI3_TREND: (
+                RoutingOwner.PI3,
+                RoutingDestination.PI3_TREND,
+            ),
+            QuestionCategory.PI3_WEEKLY_SUMMARY: (
+                RoutingOwner.PI3,
+                RoutingDestination.PI3_WEEKLY_SUMMARY,
+            ),
             QuestionCategory.PI3_REVIEW: (
                 RoutingOwner.PI3,
                 RoutingDestination.PI3_REVIEW,
@@ -187,7 +195,12 @@ class RoutingContractResolutionTests(unittest.TestCase):
             (
                 "What changed since last week?",
                 (),
-                QuestionCategory.PI2_CHANGE_HISTORY,
+                QuestionCategory.PI3_TREND,
+            ),
+            (
+                "Summarize my portfolio week.",
+                (),
+                QuestionCategory.PI3_WEEKLY_SUMMARY,
             ),
             (
                 "What should I review first?",
@@ -293,6 +306,47 @@ class RoutingContractResolutionTests(unittest.TestCase):
             QuestionCategory.PI2_CHANGE_HISTORY,
         )
 
+    def test_point_in_time_change_questions_have_pi2_ownership(self) -> None:
+        cases = (
+            "What changed since yesterday?",
+            "What changed since my last review?",
+            "What got worse?",
+            "What improved?",
+        )
+
+        for query in cases:
+            with self.subTest(query=query):
+                resolution = resolve_routing_contract(query)
+                self.assertIs(
+                    resolution.contract.category,
+                    QuestionCategory.PI2_CHANGE_HISTORY,
+                )
+
+    def test_multi_snapshot_and_weekly_questions_have_distinct_pi3_ownership(self) -> None:
+        cases = (
+            (
+                "What changed since last week?",
+                QuestionCategory.PI3_TREND,
+            ),
+            (
+                "What got riskier this week?",
+                QuestionCategory.PI3_TREND,
+            ),
+            (
+                "Summarize my portfolio week.",
+                QuestionCategory.PI3_WEEKLY_SUMMARY,
+            ),
+            (
+                "Summarize last week.",
+                QuestionCategory.PI3_WEEKLY_SUMMARY,
+            ),
+        )
+
+        for query, expected in cases:
+            with self.subTest(query=query):
+                resolution = resolve_routing_contract(query)
+                self.assertIs(resolution.contract.category, expected)
+
     def test_conflicting_or_underspecified_questions_fail_closed(self) -> None:
         cases = (
             ("Compare RGTI", ("RGTI",)),
@@ -310,6 +364,10 @@ class RoutingContractResolutionTests(unittest.TestCase):
             ),
             (
                 "Review portfolio health and recurring risks",
+                (),
+            ),
+            (
+                "What changed since yesterday and what risks keep recurring?",
                 (),
             ),
             (

@@ -19,6 +19,8 @@ class QuestionCategory(str, Enum):
     RAW_POSITIONS = "raw_positions"
     PORTFOLIO_CURRENT_STATE = "portfolio_current_state"
     PI2_CHANGE_HISTORY = "pi2_change_history"
+    PI3_TREND = "pi3_trend"
+    PI3_WEEKLY_SUMMARY = "pi3_weekly_summary"
     PI3_REVIEW = "pi3_review"
     PI3_HEALTH = "pi3_health"
     PI3_RECURRING_RISK = "pi3_recurring_risk"
@@ -47,6 +49,8 @@ class RoutingDestination(str, Enum):
     RAW_POSITIONS = "raw_positions"
     PI1_CURRENT_STATE = "pi1_current_state"
     PI2_CHANGE_HISTORY = "pi2_change_history"
+    PI3_TREND = "pi3_trend"
+    PI3_WEEKLY_SUMMARY = "pi3_weekly_summary"
     PI3_REVIEW = "pi3_review"
     PI3_HEALTH = "pi3_health"
     PI3_RECURRING_RISK = "pi3_recurring_risk"
@@ -126,6 +130,18 @@ ROUTING_CONTRACTS = (
         RoutingOwner.PI2,
         RoutingDestination.PI2_CHANGE_HISTORY,
         "Stored-snapshot change, rank movement, or portfolio history.",
+    ),
+    RoutingContract(
+        QuestionCategory.PI3_TREND,
+        RoutingOwner.PI3,
+        RoutingDestination.PI3_TREND,
+        "Multi-snapshot portfolio trends over an explicit lookback.",
+    ),
+    RoutingContract(
+        QuestionCategory.PI3_WEEKLY_SUMMARY,
+        RoutingOwner.PI3,
+        RoutingDestination.PI3_WEEKLY_SUMMARY,
+        "Stored-snapshot week-to-date or completed-week portfolio summary.",
     ),
     RoutingContract(
         QuestionCategory.PI3_REVIEW,
@@ -214,19 +230,51 @@ _PI2_HISTORY_HINTS = (
     "what changed",
     "changed since",
     "since yesterday",
-    "since last week",
     "since last review",
     "since the last review",
+    "since my last review",
     "moved up in",
     "moved down in",
     "rank movement",
     "ranking movement",
     "improving or deteriorating",
     "improved or deteriorated",
+    "what got worse",
+    "what got better",
+    "what improved",
+    "what deteriorated",
     "portfolio history",
     "snapshot history",
     "previous snapshot",
     "prior snapshot",
+)
+_PI3_TREND_HINTS = (
+    "portfolio trend",
+    "portfolio trends",
+    "trend over time",
+    "trending over time",
+    "since last week",
+    "over the last week",
+    "over the past week",
+    "this week",
+    "past 7 days",
+    "last 7 days",
+    "got riskier",
+    "getting riskier",
+    "getting worse",
+    "getting better",
+    "got stronger this week",
+    "got weaker this week",
+)
+_PI3_WEEKLY_SUMMARY_HINTS = (
+    "summarize my portfolio week",
+    "summarize the portfolio week",
+    "summarize portfolio week",
+    "portfolio weekly summary",
+    "weekly portfolio summary",
+    "portfolio week in review",
+    "summarize last week",
+    "summarize this week",
 )
 _PI3_REVIEW_HINTS = (
     "review first",
@@ -235,10 +283,8 @@ _PI3_REVIEW_HINTS = (
     "review queue",
     "deserves my attention today",
     "deserves attention today",
-    "deserves attention first",
     "needs my attention today",
     "needs attention today",
-    "needs attention first",
 )
 _PI3_HEALTH_HINTS = (
     "portfolio health",
@@ -279,6 +325,8 @@ _PORTFOLIO_CURRENT_STATE_HINTS = (
     "portfolio strength",
     "worry about my positions",
     "worry about my portfolio",
+    "position deserves attention first",
+    "holding deserves attention first",
 )
 
 
@@ -358,6 +406,11 @@ def resolve_routing_contract(
     )
     setup_requested = _contains_any(normalized_query, _MV_TIC_SETUP_HINTS)
     history_requested = _contains_any(normalized_query, _PI2_HISTORY_HINTS)
+    trend_requested = _contains_any(normalized_query, _PI3_TREND_HINTS)
+    weekly_summary_requested = _contains_any(
+        normalized_query,
+        _PI3_WEEKLY_SUMMARY_HINTS,
+    )
     review_requested = _contains_any(normalized_query, _PI3_REVIEW_HINTS)
     health_requested = _contains_any(normalized_query, _PI3_HEALTH_HINTS)
     recurring_requested = _contains_any(normalized_query, _PI3_RECURRING_HINTS)
@@ -394,28 +447,48 @@ def resolve_routing_contract(
             "Explicit session language has session-workflow ownership.",
         )
 
-    pi3_matches = tuple(
+    pi3_specific_matches = tuple(
         category
         for requested, category in (
+            (weekly_summary_requested, QuestionCategory.PI3_WEEKLY_SUMMARY),
             (review_requested, QuestionCategory.PI3_REVIEW),
             (health_requested, QuestionCategory.PI3_HEALTH),
             (recurring_requested, QuestionCategory.PI3_RECURRING_RISK),
         )
         if requested
     )
-    if len(pi3_matches) > 1:
+    if len(pi3_specific_matches) > 1:
         return _resolution(
             QuestionCategory.UNKNOWN,
             normalized_query,
             normalized_symbols,
             "Multiple PI-3 workflows were requested in one question.",
         )
-    if pi3_matches:
+    if (
+        history_requested
+        and pi3_specific_matches
+        and _has_explicit_multi_workflow_join(normalized_query)
+    ):
         return _resolution(
-            pi3_matches[0],
+            QuestionCategory.UNKNOWN,
+            normalized_query,
+            normalized_symbols,
+            "Mixed PI-2 and PI-3 workflows were explicitly requested.",
+        )
+    if pi3_specific_matches:
+        return _resolution(
+            pi3_specific_matches[0],
             normalized_query,
             normalized_symbols,
             "Explicit PI-3 workflow language determines ownership.",
+        )
+
+    if trend_requested:
+        return _resolution(
+            QuestionCategory.PI3_TREND,
+            normalized_query,
+            normalized_symbols,
+            "Explicit multi-snapshot or trend language has PI-3 ownership.",
         )
 
     if history_requested:
@@ -512,6 +585,23 @@ def _normalize_symbols(symbols: tuple[str, ...]) -> tuple[str, ...]:
 
 def _contains_any(query: str, hints: tuple[str, ...]) -> bool:
     return any(hint in query for hint in hints)
+
+
+def has_temporal_routing_signal(query: str) -> bool:
+    normalized_query = " ".join(query.lower().split())
+    hint_groups = (
+        _PI2_HISTORY_HINTS,
+        _PI3_TREND_HINTS,
+        _PI3_WEEKLY_SUMMARY_HINTS,
+        _PI3_REVIEW_HINTS,
+        _PI3_HEALTH_HINTS,
+        _PI3_RECURRING_HINTS,
+    )
+    return any(_contains_any(normalized_query, hints) for hints in hint_groups)
+
+
+def _has_explicit_multi_workflow_join(query: str) -> bool:
+    return any(joiner in query for joiner in (" and what ", " and how ", " as well as "))
 
 
 def _duplicates(values: tuple[Enum, ...]) -> set[Enum]:

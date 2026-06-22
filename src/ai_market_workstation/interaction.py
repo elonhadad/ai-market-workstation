@@ -20,13 +20,29 @@ from ai_market_workstation.models import (
     AnalysisResult,
     PortfolioAnalysisRequest,
     PortfolioAnalysisResult,
+    PortfolioComparisonBaseline,
     PortfolioQuestionKind,
+    PortfolioTrendWindowPolicy,
     Position,
     ProviderResult,
 )
 from ai_market_workstation.portfolio import analyze_portfolio_with_router
+from ai_market_workstation.portfolio_history import DEFAULT_PORTFOLIO_SCOPE_ID
+from ai_market_workstation.portfolio_temporal import (
+    PortfolioTemporalResult,
+    run_portfolio_temporal,
+)
 from ai_market_workstation.response import format_analysis, format_portfolio_analysis, freshness_label
+from ai_market_workstation.routing_contracts import (
+    RoutingDestination,
+    RoutingResolution,
+    has_temporal_routing_signal,
+    resolve_routing_contract,
+)
 from ai_market_workstation.safety import assert_safe_response
+from ai_market_workstation.storage.portfolio_history import (
+    DEFAULT_PORTFOLIO_HISTORY_DB,
+)
 from ai_market_workstation.symbol_comparison import (
     SymbolComparisonItem,
     SymbolComparisonResult,
@@ -47,6 +63,12 @@ class InteractionIntent(str, Enum):
     SYMBOL_COMPARISON = "symbol_comparison"
     POSITIONS = "positions"
     PORTFOLIO_ANALYSIS = "portfolio_analysis"
+    PORTFOLIO_HISTORY = "portfolio_history"
+    PORTFOLIO_TREND = "portfolio_trend"
+    PORTFOLIO_WEEKLY_SUMMARY = "portfolio_weekly_summary"
+    PORTFOLIO_RECURRING_RISK = "portfolio_recurring_risk"
+    PORTFOLIO_HEALTH = "portfolio_health"
+    PORTFOLIO_REVIEW = "portfolio_review"
     UNKNOWN = "unknown"
 
 
@@ -59,6 +81,10 @@ class InteractionPlan:
     engine_paths: tuple[str, ...]
     reason: str
     trade_intel_focus: TradeIntelQuestionFocus | None = None
+    routing_destination: RoutingDestination | None = None
+    portfolio_baseline: PortfolioComparisonBaseline | None = None
+    lookback_days: int | None = None
+    weekly_policy: PortfolioTrendWindowPolicy | None = None
 
 
 @dataclass(frozen=True)
@@ -69,6 +95,7 @@ class InteractionResult:
     portfolio_result: PortfolioAnalysisResult | None = None
     trade_intel_results: tuple[TradeIntelResult, ...] = ()
     comparison_result: SymbolComparisonResult | None = None
+    temporal_result: PortfolioTemporalResult | None = None
 
 
 _TOKEN_RE = re.compile(r"\b[A-Za-z][A-Za-z0-9.]{0,5}\b")
@@ -231,6 +258,27 @@ def route_query(
         symbols = _dedupe_symbols(context_symbols)
 
     mode = _infer_mode(lowered)
+    routing_resolution = resolve_routing_contract(
+        clean_query,
+        symbols=symbols,
+    )
+    temporal_plan = _temporal_interaction_plan(
+        clean_query,
+        mode=mode,
+        resolution=routing_resolution,
+    )
+    if temporal_plan is not None:
+        return temporal_plan
+    if routing_resolution.fail_closed and has_temporal_routing_signal(clean_query):
+        return InteractionPlan(
+            query=clean_query,
+            intent=InteractionIntent.UNKNOWN,
+            symbols=(),
+            mode=mode,
+            engine_paths=(),
+            reason=routing_resolution.reason,
+            routing_destination=RoutingDestination.UNKNOWN_SAFE_FALLBACK,
+        )
 
     if symbols:
         if len(symbols) >= 2 and _looks_like_symbol_comparison(lowered):
@@ -326,6 +374,8 @@ def run_interaction(
     degraded: bool = False,
     context_symbols: tuple[str, ...] = (),
     force_portfolio: bool = False,
+    history_db_path: str | Path = DEFAULT_PORTFOLIO_HISTORY_DB,
+    portfolio_scope_id: str = DEFAULT_PORTFOLIO_SCOPE_ID,
 ) -> InteractionResult:
     """Run a natural-language prompt through the existing engine path."""
 
@@ -346,6 +396,27 @@ def run_interaction(
         output = _run_positions(providers=providers, config_path=config_path, degraded=degraded)
         assert_safe_response({"Positions": output})
         return InteractionResult(plan=plan, output=output)
+
+    if plan.intent in _TEMPORAL_INTENTS:
+        if plan.routing_destination is None:
+            raise ValueError("Temporal interaction plan requires a routing destination.")
+        temporal_result = run_portfolio_temporal(
+            plan.routing_destination,
+            db_path=history_db_path,
+            scope_id=portfolio_scope_id,
+            baseline=plan.portfolio_baseline or PortfolioComparisonBaseline.PREVIOUS,
+            lookback_days=plan.lookback_days or 7,
+            weekly_policy=(
+                plan.weekly_policy
+                or PortfolioTrendWindowPolicy.WEEK_TO_DATE
+            ),
+        )
+        assert_safe_response({"Portfolio temporal": temporal_result.output})
+        return InteractionResult(
+            plan=plan,
+            output=temporal_result.output,
+            temporal_result=temporal_result,
+        )
 
     if plan.intent is InteractionIntent.PORTFOLIO_ANALYSIS:
         result = _run_portfolio_analysis(
@@ -564,6 +635,76 @@ def _looks_like_symbol_comparison(lowered_query: str) -> bool:
     return any(hint in lowered_query for hint in _COMPARISON_HINTS)
 
 
+_TEMPORAL_INTENTS = {
+    InteractionIntent.PORTFOLIO_HISTORY,
+    InteractionIntent.PORTFOLIO_TREND,
+    InteractionIntent.PORTFOLIO_WEEKLY_SUMMARY,
+    InteractionIntent.PORTFOLIO_RECURRING_RISK,
+    InteractionIntent.PORTFOLIO_HEALTH,
+    InteractionIntent.PORTFOLIO_REVIEW,
+}
+_TEMPORAL_DESTINATION_INTENTS = {
+    RoutingDestination.PI2_CHANGE_HISTORY: InteractionIntent.PORTFOLIO_HISTORY,
+    RoutingDestination.PI3_TREND: InteractionIntent.PORTFOLIO_TREND,
+    RoutingDestination.PI3_WEEKLY_SUMMARY: InteractionIntent.PORTFOLIO_WEEKLY_SUMMARY,
+    RoutingDestination.PI3_RECURRING_RISK: InteractionIntent.PORTFOLIO_RECURRING_RISK,
+    RoutingDestination.PI3_HEALTH: InteractionIntent.PORTFOLIO_HEALTH,
+    RoutingDestination.PI3_REVIEW: InteractionIntent.PORTFOLIO_REVIEW,
+}
+
+
+def _temporal_interaction_plan(
+    query: str,
+    *,
+    mode: AnalysisMode,
+    resolution: RoutingResolution,
+) -> InteractionPlan | None:
+    destination = resolution.contract.destination
+    intent = _TEMPORAL_DESTINATION_INTENTS.get(destination)
+    if intent is None:
+        return None
+
+    lowered = query.lower()
+    baseline = None
+    lookback_days = None
+    weekly_policy = None
+    if destination is RoutingDestination.PI2_CHANGE_HISTORY:
+        baseline = _portfolio_history_baseline(lowered)
+    elif destination is RoutingDestination.PI3_RECURRING_RISK:
+        lookback_days = 30
+    elif destination is RoutingDestination.PI3_TREND:
+        lookback_days = 7
+    elif destination is RoutingDestination.PI3_WEEKLY_SUMMARY:
+        weekly_policy = (
+            PortfolioTrendWindowPolicy.LAST_COMPLETED_WEEK
+            if "last week" in lowered or "completed week" in lowered
+            else PortfolioTrendWindowPolicy.WEEK_TO_DATE
+        )
+
+    return InteractionPlan(
+        query=query,
+        intent=intent,
+        symbols=(),
+        mode=mode,
+        engine_paths=(_temporal_engine_path(destination),),
+        reason=resolution.reason,
+        routing_destination=destination,
+        portfolio_baseline=baseline,
+        lookback_days=lookback_days,
+        weekly_policy=weekly_policy,
+    )
+
+
+def _portfolio_history_baseline(
+    lowered_query: str,
+) -> PortfolioComparisonBaseline:
+    if "yesterday" in lowered_query:
+        return PortfolioComparisonBaseline.YESTERDAY
+    if "last review" in lowered_query:
+        return PortfolioComparisonBaseline.LAST_REVIEW
+    return PortfolioComparisonBaseline.PREVIOUS
+
+
 def _looks_like_raw_positions_request(lowered_query: str) -> bool:
     if not any(hint in lowered_query for hint in _POSITION_HINTS):
         return False
@@ -674,3 +815,49 @@ def _portfolio_engine_path(mode: AnalysisMode) -> str:
         "DataRouter.get_positions -> analyze_with_router per held symbol -> "
         "portfolio rankings -> response.format_portfolio_analysis -> safety.assert_safe_response"
     )
+
+
+def _temporal_engine_path(destination: RoutingDestination) -> str:
+    paths = {
+        RoutingDestination.PI2_CHANGE_HISTORY: (
+            "interaction.route_query -> routing_contracts.resolve_routing_contract -> "
+            "portfolio_temporal.run_portfolio_temporal -> "
+            "portfolio_history.compare_portfolio_history -> "
+            "response.format_portfolio_comparison -> safety.assert_safe_response"
+        ),
+        RoutingDestination.PI3_TREND: (
+            "interaction.route_query -> routing_contracts.resolve_routing_contract -> "
+            "portfolio_temporal.run_portfolio_temporal -> "
+            "portfolio_pi3.select_trend_window -> portfolio_pi3.compute_portfolio_trends -> "
+            "portfolio_pi3_formatters.format_pi3_trend_report -> safety.assert_safe_response"
+        ),
+        RoutingDestination.PI3_WEEKLY_SUMMARY: (
+            "interaction.route_query -> routing_contracts.resolve_routing_contract -> "
+            "portfolio_temporal.run_portfolio_temporal -> "
+            "portfolio_pi3.build_weekly_portfolio_summary -> "
+            "portfolio_pi3_formatters.format_pi3_weekly_summary_report -> "
+            "safety.assert_safe_response"
+        ),
+        RoutingDestination.PI3_RECURRING_RISK: (
+            "interaction.route_query -> routing_contracts.resolve_routing_contract -> "
+            "portfolio_temporal.run_portfolio_temporal -> "
+            "portfolio_pi3.compute_recurring_risks -> "
+            "portfolio_pi3_formatters.format_pi3_recurring_risk_report -> "
+            "safety.assert_safe_response"
+        ),
+        RoutingDestination.PI3_HEALTH: (
+            "interaction.route_query -> routing_contracts.resolve_routing_contract -> "
+            "portfolio_temporal.run_portfolio_temporal -> "
+            "portfolio_pi3.score_portfolio_health -> "
+            "portfolio_pi3_formatters.format_pi3_health_report -> "
+            "safety.assert_safe_response"
+        ),
+        RoutingDestination.PI3_REVIEW: (
+            "interaction.route_query -> routing_contracts.resolve_routing_contract -> "
+            "portfolio_temporal.run_portfolio_temporal -> "
+            "portfolio_pi3.build_review_assistant -> "
+            "portfolio_pi3_formatters.format_pi3_review_assistant_report -> "
+            "safety.assert_safe_response"
+        ),
+    }
+    return paths[destination]
