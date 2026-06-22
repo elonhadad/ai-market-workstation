@@ -288,9 +288,10 @@ class InteractionExecutionTests(unittest.TestCase):
         self.assertEqual(result.plan.intent, InteractionIntent.TRADE_INTEL)
         self.assertEqual(len(result.analysis_results), 1)
         self.assertEqual(len(result.trade_intel_results), 1)
-        self.assertTrue(result.output.startswith("Answer\n"))
-        self.assertIn("Evidence\n", result.output)
-        self.assertIn("Confidence and limitations\n", result.output)
+        self.assertTrue(result.output.startswith("Answer: "))
+        self.assertIn("\n\nEvidence:", result.output)
+        self.assertIn("\n\nConfidence:", result.output)
+        self.assertIn("\n\nLimitations:", result.output)
         self.assertIn("MV-TIC confidence", result.output)
         self.assertNotIn("Data status\n", result.output)
         validate_advisory_text(result.output)
@@ -298,7 +299,7 @@ class InteractionExecutionTests(unittest.TestCase):
     def test_invalidation_question_leads_with_invalidation(self) -> None:
         result = run_interaction("What invalidates INTC?", providers="mock")
 
-        answer = result.output.split("Answer\n", 1)[1].split("\n\n", 1)[0]
+        answer = result.output.split("Answer: ", 1)[1].split("\n\n", 1)[0]
         self.assertEqual(result.plan.intent, InteractionIntent.TRADE_INTEL)
         self.assertIn("invalidation", answer.lower())
         self.assertNotIn("Confirmation needed\n", result.output)
@@ -310,10 +311,10 @@ class InteractionExecutionTests(unittest.TestCase):
             providers="mock",
         )
 
-        answer = result.output.split("Answer\n", 1)[1].split("\n\n", 1)[0]
+        answer = result.output.split("Answer: ", 1)[1].split("\n\n", 1)[0]
         self.assertEqual(result.plan.intent, InteractionIntent.TRADE_INTEL)
         self.assertIn("confirmation", answer.lower())
-        self.assertIn("Evidence\n", result.output)
+        self.assertIn("\n\nEvidence:", result.output)
         self.assertEqual(len(result.trade_intel_results), 1)
 
     def test_general_symbol_analysis_remains_existing_pi1_behavior(self) -> None:
@@ -351,10 +352,10 @@ class InteractionExecutionTests(unittest.TestCase):
         self.assertEqual(len(result.analysis_results), 2)
         self.assertEqual(len(result.trade_intel_results), 2)
         self.assertIsNotNone(result.comparison_result)
-        self.assertTrue(result.output.startswith("Answer\n"))
-        self.assertIn("Compared symbols\n", result.output)
-        self.assertIn("Strongest setup\n", result.output)
-        self.assertIn("Key invalidations\n", result.output)
+        self.assertTrue(result.output.startswith("Answer: "))
+        self.assertIn("Compared symbols:", result.output)
+        self.assertIn("Strongest setup:", result.output)
+        self.assertIn("Key invalidations:", result.output)
         self.assertNotIn("\n---\n", result.output)
         self.assertNotIn("Fast read\n", result.output)
         validate_advisory_text(result.output)
@@ -406,9 +407,12 @@ class InteractionExecutionTests(unittest.TestCase):
         self.assertEqual(result.plan.intent, InteractionIntent.PORTFOLIO_ANALYSIS)
         self.assertIsNotNone(result.portfolio_result)
         self.assertEqual(result.analysis_results, ())
+        self.assertTrue(result.output.startswith("Answer: "))
         self.assertIn("Portfolio summary", result.output)
-        self.assertIn("Biggest risk", result.output)
+        self.assertIn("Risk lenses", result.output)
         self.assertIn("Per-position table", result.output)
+        self.assertIn("\n\nConfidence:", result.output)
+        self.assertIn("\n\nLimitations:", result.output)
         self.assertIn("analyze_portfolio_with_router", result.plan.engine_paths[0])
 
     def test_portfolio_request_output_has_no_forbidden_language(self) -> None:
@@ -422,10 +426,12 @@ class InteractionExecutionTests(unittest.TestCase):
         self.assertEqual(result.plan.intent, InteractionIntent.PORTFOLIO_ANALYSIS)
         self.assertIsNotNone(result.portfolio_result)
         self.assertEqual(result.portfolio_result.request.kind, PortfolioQuestionKind.PREMARKET)
-        self.assertIn("Portfolio session summary", result.output)
+        self.assertTrue(result.output.startswith("Answer: "))
         self.assertIn("Detected session activity", result.output)
         self.assertIn("Per-position session table", result.output)
-        self.assertNotIn("Biggest risk\n", result.output)
+        self.assertNotIn("Biggest risk:", result.output)
+        self.assertIn("\n\nConfidence:", result.output)
+        self.assertIn("\n\nLimitations:", result.output)
         validate_advisory_text(result.output)
 
     def test_forced_portfolio_question_with_ticker_uses_pi1_output(self) -> None:

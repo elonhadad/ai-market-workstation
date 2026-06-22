@@ -399,6 +399,20 @@ def _format_confidence_comparison(result: SymbolComparisonResult) -> str:
         f"— {item.trade_intel.confidence.band}."
         for item in result.items
     ]
+    for item in result.items:
+        trade_intel = item.trade_intel
+        caps = [
+            *trade_intel.analysis_confidence_caps,
+            *(
+                f"{cap.maximum_score}% maximum — {cap.reason.rstrip('.')}"
+                for cap in trade_intel.confidence.caps_applied
+            ),
+        ]
+        lines.append(
+            f"{trade_intel.symbol} confidence caps: "
+            + ("; ".join(caps) if caps else "none reported")
+            + "."
+        )
     lines.append(
         "Highest confidence: "
         + (

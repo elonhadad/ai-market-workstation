@@ -13,6 +13,10 @@ from ai_market_workstation.analysis import (
     build_configured_router,
     build_mock_router,
 )
+from ai_market_workstation.concise_response import (
+    ConciseResponseKind,
+    format_concise_response,
+)
 from ai_market_workstation.market_session import format_israel_time
 from ai_market_workstation.models import (
     AnalysisMode,
@@ -411,10 +415,14 @@ def run_interaction(
                 or PortfolioTrendWindowPolicy.WEEK_TO_DATE
             ),
         )
-        assert_safe_response({"Portfolio temporal": temporal_result.output})
+        output = format_concise_response(
+            temporal_result.output,
+            _temporal_concise_kind(plan.intent),
+        )
+        assert_safe_response({"Portfolio temporal": output})
         return InteractionResult(
             plan=plan,
-            output=temporal_result.output,
+            output=output,
             temporal_result=temporal_result,
         )
 
@@ -425,7 +433,22 @@ def run_interaction(
             config_path=config_path,
             degraded=degraded,
         )
-        output = format_portfolio_analysis(result)
+        raw_output = format_portfolio_analysis(result)
+        if result.request.kind in {
+            PortfolioQuestionKind.PREMARKET,
+            PortfolioQuestionKind.AFTER_HOURS,
+            PortfolioQuestionKind.EXTENDED_HOURS,
+        }:
+            output = format_concise_response(
+                raw_output,
+                ConciseResponseKind.SESSION,
+            )
+        else:
+            output = format_concise_response(
+                raw_output,
+                ConciseResponseKind.PI1,
+                answer_sections=_pi1_answer_sections(result.request.kind),
+            )
         assert_safe_response({"Portfolio analysis": output})
         return InteractionResult(plan=plan, output=output, portfolio_result=result)
 
@@ -454,7 +477,10 @@ def run_interaction(
             trade_intel_results.append(trade_intel)
             if plan.intent is InteractionIntent.TRADE_INTEL:
                 assert focus is not None
-                rendered = format_trade_intel_answer(trade_intel, focus)
+                rendered = format_concise_response(
+                    format_trade_intel_answer(trade_intel, focus),
+                    ConciseResponseKind.MV_TIC,
+                )
             else:
                 rendered = ""
         else:
@@ -484,7 +510,10 @@ def run_interaction(
                 )
             ),
         )
-        output = format_symbol_comparison(comparison_result)
+        output = format_concise_response(
+            format_symbol_comparison(comparison_result),
+            ConciseResponseKind.SYMBOL_COMPARISON,
+        )
     else:
         output = "\n\n---\n\n".join(outputs)
     section_name = (
@@ -703,6 +732,37 @@ def _portfolio_history_baseline(
     if "last review" in lowered_query:
         return PortfolioComparisonBaseline.LAST_REVIEW
     return PortfolioComparisonBaseline.PREVIOUS
+
+
+def _temporal_concise_kind(
+    intent: InteractionIntent,
+) -> ConciseResponseKind:
+    kinds = {
+        InteractionIntent.PORTFOLIO_HISTORY: ConciseResponseKind.PI2,
+        InteractionIntent.PORTFOLIO_TREND: ConciseResponseKind.PI3_TREND,
+        InteractionIntent.PORTFOLIO_WEEKLY_SUMMARY: ConciseResponseKind.PI3_WEEKLY_SUMMARY,
+        InteractionIntent.PORTFOLIO_RECURRING_RISK: ConciseResponseKind.PI3_RECURRING_RISK,
+        InteractionIntent.PORTFOLIO_HEALTH: ConciseResponseKind.PI3_HEALTH,
+        InteractionIntent.PORTFOLIO_REVIEW: ConciseResponseKind.PI3_REVIEW,
+    }
+    return kinds[intent]
+
+
+def _pi1_answer_sections(
+    kind: PortfolioQuestionKind,
+) -> tuple[str, ...]:
+    answers = {
+        PortfolioQuestionKind.BIGGEST_RISK: ("Biggest risk",),
+        PortfolioQuestionKind.ATTENTION: ("Attention first",),
+        PortfolioQuestionKind.STRONGEST: ("Strongest holding",),
+        PortfolioQuestionKind.CLOSEST_TO_SUPPORT: ("Biggest risk",),
+        PortfolioQuestionKind.HURTING: ("Biggest risk",),
+        PortfolioQuestionKind.CARRYING: ("Biggest risk",),
+        PortfolioQuestionKind.RANK_RISK: ("Biggest risk",),
+        PortfolioQuestionKind.RANK_STRENGTH: ("Biggest risk",),
+        PortfolioQuestionKind.CHANGES: ("What changed / latest session context",),
+    }
+    return answers.get(kind, ("Portfolio summary",))
 
 
 def _looks_like_raw_positions_request(lowered_query: str) -> bool:

@@ -159,7 +159,7 @@ class TemporalRoutingExecutionTests(unittest.TestCase):
                 ),
                 (
                     "How healthy is my portfolio?",
-                    "PI-3 health report",
+                    "Health score",
                     RoutingDestination.PI3_HEALTH,
                 ),
                 (
@@ -181,9 +181,11 @@ class TemporalRoutingExecutionTests(unittest.TestCase):
                         result.temporal_result.destination,
                         destination,
                     )
+                    self.assertTrue(result.output.startswith("Answer: "))
                     self.assertIn(heading, result.output)
-                    self.assertIn("Confidence", result.output)
-                    self.assertIn("limitations", result.output.lower())
+                    self.assertIn("\n\nEvidence:", result.output)
+                    self.assertIn("\n\nConfidence:", result.output)
+                    self.assertIn("\n\nLimitations:", result.output)
                     self.assertEqual(result.analysis_results, ())
                     self.assertIsNone(result.portfolio_result)
 
@@ -217,6 +219,7 @@ class TemporalRoutingExecutionTests(unittest.TestCase):
         analyze.assert_not_called()
         build_router.assert_not_called()
         self.assertEqual(after, before)
+        self.assertTrue(result.output.startswith("Answer: "))
         self.assertIn("PI-3 weekly summary report", result.output)
 
     def test_last_review_change_uses_stored_review_baseline(self) -> None:
