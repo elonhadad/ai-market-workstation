@@ -7,6 +7,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
+import ai_market_workstation.interaction as interaction_module  # noqa: E402
 from ai_market_workstation.interaction import (  # noqa: E402
     InteractionIntent,
     _format_positions,
@@ -24,6 +25,7 @@ from ai_market_workstation.models import (  # noqa: E402
     ProviderResult,
 )
 from ai_market_workstation.safety import SafetyViolation, validate_advisory_text  # noqa: E402
+from ai_market_workstation.trade_intel import TradeIntelQuestionFocus  # noqa: E402
 
 
 class InteractionRoutingTests(unittest.TestCase):
@@ -61,6 +63,62 @@ class InteractionRoutingTests(unittest.TestCase):
 
         self.assertEqual(plan.symbols, ("INTC", "MU"))
         self.assertEqual(plan.mode, AnalysisMode.DEEP)
+
+    def test_setup_validation_question_routes_to_mv_tic(self) -> None:
+        plan = route_query("Does RGTI have a valid breakout?")
+
+        self.assertEqual(plan.intent, InteractionIntent.TRADE_INTEL)
+        self.assertEqual(plan.symbols, ("RGTI",))
+        self.assertEqual(plan.mode, AnalysisMode.DEEP)
+        self.assertIs(plan.trade_intel_focus, TradeIntelQuestionFocus.SETUP)
+        self.assertIn("analyze_trade_intel_from_analysis", plan.engine_paths[0])
+
+    def test_invalidation_question_routes_to_mv_tic(self) -> None:
+        plan = route_query("What invalidates DRAM?")
+
+        self.assertEqual(plan.intent, InteractionIntent.TRADE_INTEL)
+        self.assertIs(
+            plan.trade_intel_focus,
+            TradeIntelQuestionFocus.INVALIDATION,
+        )
+
+    def test_confirmation_question_routes_to_mv_tic(self) -> None:
+        plan = route_query("What confirmation does MNTS need?")
+
+        self.assertEqual(plan.intent, InteractionIntent.TRADE_INTEL)
+        self.assertIs(
+            plan.trade_intel_focus,
+            TradeIntelQuestionFocus.CONFIRMATION,
+        )
+
+    def test_each_supported_setup_kind_routes_to_mv_tic(self) -> None:
+        cases = (
+            "Does RGTI have a breakout?",
+            "Is MNTS a breakdown?",
+            "Is DRAM attempting a reclaim?",
+            "Is INTC in a pullback?",
+            "Is QQQ in a range?",
+            "What is the DRAM setup?",
+        )
+
+        for query in cases:
+            with self.subTest(query=query):
+                plan = route_query(query)
+                self.assertEqual(plan.intent, InteractionIntent.TRADE_INTEL)
+                self.assertIs(
+                    plan.trade_intel_focus,
+                    TradeIntelQuestionFocus.SETUP,
+                )
+
+    def test_contextual_breakdown_question_routes_to_mv_tic(self) -> None:
+        plan = route_query(
+            "Is this breakdown dangerous or noise?",
+            context_symbols=("MU",),
+        )
+
+        self.assertEqual(plan.intent, InteractionIntent.TRADE_INTEL)
+        self.assertEqual(plan.symbols, ("MU",))
+        self.assertIs(plan.trade_intel_focus, TradeIntelQuestionFocus.SETUP)
 
     def test_routes_positions_request(self) -> None:
         plan = route_query("Check my positions")
@@ -179,6 +237,65 @@ class InteractionExecutionTests(unittest.TestCase):
         self.assertIn("Confidence", result.output)
         self.assertIn("Why confidence is not higher", result.output)
         self.assertIn("analyze_with_mocks/analyze_with_configured_providers", result.plan.engine_paths[0])
+
+    def test_setup_question_uses_focused_mv_tic_output(self) -> None:
+        result = run_interaction(
+            "Does INTC have a valid breakout?",
+            providers="mock",
+        )
+
+        self.assertEqual(result.plan.intent, InteractionIntent.TRADE_INTEL)
+        self.assertEqual(len(result.analysis_results), 1)
+        self.assertEqual(len(result.trade_intel_results), 1)
+        self.assertTrue(result.output.startswith("Answer\n"))
+        self.assertIn("Evidence\n", result.output)
+        self.assertIn("Confidence and limitations\n", result.output)
+        self.assertIn("MV-TIC confidence", result.output)
+        self.assertNotIn("Data status\n", result.output)
+        validate_advisory_text(result.output)
+
+    def test_invalidation_question_leads_with_invalidation(self) -> None:
+        result = run_interaction("What invalidates INTC?", providers="mock")
+
+        answer = result.output.split("Answer\n", 1)[1].split("\n\n", 1)[0]
+        self.assertEqual(result.plan.intent, InteractionIntent.TRADE_INTEL)
+        self.assertIn("invalidation", answer.lower())
+        self.assertNotIn("Confirmation needed\n", result.output)
+        self.assertEqual(len(result.trade_intel_results), 1)
+
+    def test_confirmation_question_leads_with_confirmation_needed(self) -> None:
+        result = run_interaction(
+            "What confirmation does INTC need?",
+            providers="mock",
+        )
+
+        answer = result.output.split("Answer\n", 1)[1].split("\n\n", 1)[0]
+        self.assertEqual(result.plan.intent, InteractionIntent.TRADE_INTEL)
+        self.assertIn("confirmation", answer.lower())
+        self.assertIn("Evidence\n", result.output)
+        self.assertEqual(len(result.trade_intel_results), 1)
+
+    def test_general_symbol_analysis_remains_existing_pi1_behavior(self) -> None:
+        result = run_interaction("Analyze INTC", providers="mock")
+
+        self.assertEqual(result.plan.intent, InteractionIntent.ANALYSIS)
+        self.assertEqual(result.trade_intel_results, ())
+        self.assertIn("Summary\n", result.output)
+        self.assertIn("Data status\n", result.output)
+
+    def test_focused_mv_tic_reuses_one_analysis_result(self) -> None:
+        with patch(
+            "ai_market_workstation.interaction.analyze_with_mocks",
+            wraps=interaction_module.analyze_with_mocks,
+        ) as analyze:
+            result = run_interaction(
+                "Does INTC have a valid breakout?",
+                providers="mock",
+            )
+
+        self.assertEqual(analyze.call_count, 1)
+        self.assertEqual(len(result.analysis_results), 1)
+        self.assertEqual(len(result.trade_intel_results), 1)
 
     def test_held_and_non_held_framing_comes_from_engine(self) -> None:
         held = run_interaction("Analyze INTC", providers="mock")

@@ -27,10 +27,17 @@ from ai_market_workstation.models import (
 from ai_market_workstation.portfolio import analyze_portfolio_with_router
 from ai_market_workstation.response import format_analysis, format_portfolio_analysis, freshness_label
 from ai_market_workstation.safety import assert_safe_response
+from ai_market_workstation.trade_intel import (
+    TradeIntelQuestionFocus,
+    TradeIntelResult,
+    analyze_trade_intel_from_analysis,
+    format_trade_intel_answer,
+)
 
 
 class InteractionIntent(str, Enum):
     ANALYSIS = "analysis"
+    TRADE_INTEL = "trade_intel"
     POSITIONS = "positions"
     PORTFOLIO_ANALYSIS = "portfolio_analysis"
     UNKNOWN = "unknown"
@@ -44,6 +51,7 @@ class InteractionPlan:
     mode: AnalysisMode
     engine_paths: tuple[str, ...]
     reason: str
+    trade_intel_focus: TradeIntelQuestionFocus | None = None
 
 
 @dataclass(frozen=True)
@@ -52,6 +60,7 @@ class InteractionResult:
     output: str
     analysis_results: tuple[AnalysisResult, ...] = ()
     portfolio_result: PortfolioAnalysisResult | None = None
+    trade_intel_results: tuple[TradeIntelResult, ...] = ()
 
 
 _TOKEN_RE = re.compile(r"\b[A-Za-z][A-Za-z0-9.]{0,5}\b")
@@ -113,6 +122,30 @@ _DEEP_HINTS = (
 _FAST_HINTS = ("quick", "fast", "brief", "summary", "summarize")
 _POSITION_HINTS = ("position", "positions", "portfolio", "holdings")
 _CONTEXT_HINTS = ("this", "it", "move", "breakdown", "bounce", "setup")
+_TRADE_INTEL_INVALIDATION_HINTS = (
+    "invalidate",
+    "invalidates",
+    "invalidation",
+    "setup invalid",
+)
+_TRADE_INTEL_CONFIRMATION_HINTS = (
+    "confirmation needed",
+    "what confirmation",
+    "which confirmation",
+    "need to confirm",
+    "needs to confirm",
+    "setup confirmed",
+    "confirmed setup",
+    "confirm the setup",
+)
+_TRADE_INTEL_SETUP_HINTS = (
+    "setup",
+    "breakout",
+    "breakdown",
+    "reclaim",
+    "pullback",
+    "range",
+)
 _PORTFOLIO_SESSION_HINTS = (
     "premarket",
     "after-hours",
@@ -176,6 +209,23 @@ def route_query(
     mode = _infer_mode(lowered)
 
     if symbols:
+        trade_intel_focus = _trade_intel_focus(lowered)
+        if trade_intel_focus is not None:
+            return InteractionPlan(
+                query=clean_query,
+                intent=InteractionIntent.TRADE_INTEL,
+                symbols=symbols,
+                mode=AnalysisMode.DEEP,
+                engine_paths=tuple(
+                    _trade_intel_engine_path(symbol, trade_intel_focus)
+                    for symbol in symbols
+                ),
+                reason=(
+                    "Trade-research question routed to the existing MV-TIC "
+                    "engine and focused formatter."
+                ),
+                trade_intel_focus=trade_intel_focus,
+            )
         return InteractionPlan(
             query=clean_query,
             intent=InteractionIntent.ANALYSIS,
@@ -270,6 +320,7 @@ def run_interaction(
         return InteractionResult(plan=plan, output=output, portfolio_result=result)
 
     results: list[AnalysisResult] = []
+    trade_intel_results: list[TradeIntelResult] = []
     outputs: list[str] = []
     for symbol in plan.symbols:
         request = AnalysisRequest(symbol=symbol, mode=plan.mode, degraded=degraded)
@@ -279,15 +330,38 @@ def run_interaction(
             else analyze_with_configured_providers(request, config_path=config_path)
         )
         results.append(result)
-        rendered = format_analysis(result)
+        if plan.intent is InteractionIntent.TRADE_INTEL:
+            focus = plan.trade_intel_focus
+            if focus is None:
+                raise ValueError("Trade-intel interaction plan requires a focus.")
+            trade_intel = analyze_trade_intel_from_analysis(result, plan.query)
+            trade_intel_results.append(trade_intel)
+            rendered = format_trade_intel_answer(trade_intel, focus)
+        else:
+            rendered = format_analysis(result)
         if len(plan.symbols) > 1:
-            outputs.append(f"{symbol} ({plan.mode.value})\n{rendered}")
+            heading = (
+                symbol
+                if plan.intent is InteractionIntent.TRADE_INTEL
+                else f"{symbol} ({plan.mode.value})"
+            )
+            outputs.append(f"{heading}\n{rendered}")
         else:
             outputs.append(rendered)
 
     output = "\n\n---\n\n".join(outputs)
-    assert_safe_response({"Analysis": output})
-    return InteractionResult(plan=plan, output=output, analysis_results=tuple(results))
+    section_name = (
+        "Trade intelligence"
+        if plan.intent is InteractionIntent.TRADE_INTEL
+        else "Analysis"
+    )
+    assert_safe_response({section_name: output})
+    return InteractionResult(
+        plan=plan,
+        output=output,
+        analysis_results=tuple(results),
+        trade_intel_results=tuple(trade_intel_results),
+    )
 
 
 def _run_positions(*, providers: str, config_path: str, degraded: bool) -> str:
@@ -403,6 +477,18 @@ def _infer_mode(lowered_query: str) -> AnalysisMode:
     return AnalysisMode.FAST
 
 
+def _trade_intel_focus(
+    lowered_query: str,
+) -> TradeIntelQuestionFocus | None:
+    if any(hint in lowered_query for hint in _TRADE_INTEL_INVALIDATION_HINTS):
+        return TradeIntelQuestionFocus.INVALIDATION
+    if any(hint in lowered_query for hint in _TRADE_INTEL_CONFIRMATION_HINTS):
+        return TradeIntelQuestionFocus.CONFIRMATION
+    if any(hint in lowered_query for hint in _TRADE_INTEL_SETUP_HINTS):
+        return TradeIntelQuestionFocus.SETUP
+    return None
+
+
 def _looks_like_raw_positions_request(lowered_query: str) -> bool:
     if not any(hint in lowered_query for hint in _POSITION_HINTS):
         return False
@@ -481,6 +567,19 @@ def _analysis_engine_path(symbol: str, mode: AnalysisMode) -> str:
         f"{symbol}: interaction.route_query -> AnalysisRequest(mode={mode.value}) -> "
         "analyze_with_mocks/analyze_with_configured_providers -> analyze_with_router -> "
         "DataRouter -> analysis engines -> response.format_analysis -> safety.assert_safe_response"
+    )
+
+
+def _trade_intel_engine_path(
+    symbol: str,
+    focus: TradeIntelQuestionFocus,
+) -> str:
+    return (
+        f"{symbol}: interaction.route_query -> AnalysisRequest(mode=deep) -> "
+        "analyze_with_mocks/analyze_with_configured_providers -> "
+        "analyze_trade_intel_from_analysis -> "
+        f"trade_intel.format_trade_intel_answer(focus={focus.value}) -> "
+        "safety.assert_safe_response"
     )
 
 

@@ -14,8 +14,10 @@ import ai_market_workstation.trade_intel.formatter as formatter_module  # noqa: 
 from ai_market_workstation.trade_intel import (  # noqa: E402
     SetupKind,
     SetupStatus,
+    TradeIntelQuestionFocus,
     analyze_trade_intel_from_analysis,
     format_trade_intel,
+    format_trade_intel_answer,
 )
 from ai_market_workstation.models import Freshness  # noqa: E402
 from ai_market_workstation.safety import SafetyViolation  # noqa: E402
@@ -277,6 +279,153 @@ class TradeIntelFormatterContractTests(unittest.TestCase):
                 for name in imported
             )
         )
+
+
+class FocusedTradeIntelFormatterTests(unittest.TestCase):
+    def test_setup_answer_leads_with_pending_not_confirmed(self) -> None:
+        analysis = analysis_result(
+            technical=technical_analysis(
+                resistance=price_level(100.3, "resistance"),
+            )
+        )
+        result = analyze_trade_intel_from_analysis(
+            analysis,
+            "Does TEST have a valid breakout?",
+        )
+        output = format_trade_intel_answer(
+            result,
+            TradeIntelQuestionFocus.SETUP,
+        )
+
+        self.assertTrue(
+            output.startswith(
+                "Answer\nTEST does not have a confirmed breakout setup."
+            )
+        )
+        self.assertIn("pending confirmation", output)
+        self.assertIn("Evidence\n", output)
+        self.assertIn("Confidence and limitations\n", output)
+        self.assertNotIn("Session context\n", output)
+
+    def test_setup_answer_rejects_requested_kind_when_classifier_differs(self) -> None:
+        analysis = analysis_result(
+            technical=technical_analysis(
+                higher_trend="up",
+                lower_trend="down",
+                support=price_level(99.7, "support"),
+            )
+        )
+        result = analyze_trade_intel_from_analysis(
+            analysis,
+            "Does TEST have a breakout?",
+        )
+        output = format_trade_intel_answer(
+            result,
+            TradeIntelQuestionFocus.SETUP,
+        )
+
+        self.assertIn(
+            "TEST does not have a supported breakout setup",
+            output,
+        )
+        self.assertIn("pullback setup with status developing", output)
+
+    def test_invalidation_answer_is_direct_and_fail_closed(self) -> None:
+        result = analyze_trade_intel_from_analysis(
+            analysis_result(technical=technical_analysis()),
+            "What invalidates TEST?",
+        )
+        output = format_trade_intel_answer(
+            result,
+            TradeIntelQuestionFocus.INVALIDATION,
+        )
+
+        self.assertTrue(output.startswith("Answer\nTEST: Invalidation unavailable"))
+        self.assertNotRegex(output, r"Observed invalidation anchor: \d")
+        self.assertIn("Confidence and limitations\n", output)
+
+    def test_confirmation_answer_lists_existing_requirements(self) -> None:
+        result = analyze_trade_intel_from_analysis(
+            analysis_result(
+                technical=technical_analysis(
+                    resistance=price_level(100.3, "resistance"),
+                )
+            ),
+            "What confirmation does TEST need?",
+        )
+        output = format_trade_intel_answer(
+            result,
+            TradeIntelQuestionFocus.CONFIRMATION,
+        )
+
+        self.assertTrue(
+            output.startswith(
+                "Answer\nTEST's breakout setup still needs the listed "
+                "structural confirmation."
+            )
+        )
+        self.assertIn("A 5m close is needed above observed resistance", output)
+        self.assertIn("Volume state:", output)
+
+    def test_focused_answer_preserves_caps_limitations_and_advisory_note(self) -> None:
+        result = analyze_trade_intel_from_analysis(
+            analysis_result(
+                technical=technical_analysis(
+                    resistance=price_level(100.3, "resistance"),
+                ),
+                volume_reliable=False,
+                freshness=Freshness.STALE_CACHE,
+                confidence_score=90,
+                confidence_caps=("stale_cache_primary_source:65",),
+            ),
+            "Does TEST have a valid breakout?",
+        )
+        output = format_trade_intel_answer(
+            result,
+            TradeIntelQuestionFocus.SETUP,
+        )
+
+        self.assertIn("Analysis confidence caps: stale_cache_primary_source:65", output)
+        for cap in result.confidence.caps_applied:
+            self.assertIn(f"{cap.maximum_score}% maximum", output)
+            self.assertIn(cap.reason, output)
+        self.assertIn("Limitations:", output)
+        self.assertTrue(
+            output.endswith(
+                "Advisory note\n"
+                "This is research context, not an instruction to trade."
+            )
+        )
+
+    def test_focused_answer_is_deterministic_and_safe(self) -> None:
+        result = analyze_trade_intel_from_analysis(
+            analysis_result(
+                technical=technical_analysis(
+                    resistance=price_level(100.3, "resistance"),
+                )
+            ),
+            "Does TEST have a valid breakout?",
+        )
+        expected = format_trade_intel_answer(
+            result,
+            TradeIntelQuestionFocus.SETUP,
+        )
+
+        for _ in range(20):
+            self.assertEqual(
+                format_trade_intel_answer(
+                    result,
+                    TradeIntelQuestionFocus.SETUP,
+                ),
+                expected,
+            )
+
+        unsafe = replace(result, limitations=("Hold the position.",))
+        with self.assertRaises(SafetyViolation):
+            format_trade_intel_answer(
+                unsafe,
+                TradeIntelQuestionFocus.SETUP,
+            )
 
 
 if __name__ == "__main__":

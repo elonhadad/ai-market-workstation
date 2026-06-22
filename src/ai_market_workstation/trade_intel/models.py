@@ -61,6 +61,12 @@ class CatalystKind(str, Enum):
     NONE_FOUND = "none_found"
 
 
+class TradeIntelQuestionFocus(str, Enum):
+    SETUP = "setup"
+    INVALIDATION = "invalidation"
+    CONFIRMATION = "confirmation"
+
+
 @dataclass(frozen=True)
 class TradeIntelRequest:
     symbol: str
