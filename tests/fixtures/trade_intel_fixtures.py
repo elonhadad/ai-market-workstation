@@ -2,6 +2,23 @@
 
 from __future__ import annotations
 
+from ai_market_workstation.models import (
+    AnalysisMode,
+    AnalysisResult,
+    ConfidenceBreakdown,
+    Contradiction,
+    CostTier,
+    DataStatus,
+    ExtendedHoursSummary,
+    Freshness,
+    NarrativeSignal,
+    NarrativeSummary,
+    NewsItem,
+    NewsSummary,
+    ProviderCapability,
+    ProviderResult,
+    Quote,
+)
 from ai_market_workstation.technical.models import (
     ConfirmationQuality,
     IndicatorSet,
@@ -21,6 +38,9 @@ from ai_market_workstation.trade_intel.models import (
 
 _DEFAULT_SUPPORT = object()
 _DEFAULT_RESISTANCE = object()
+_DEFAULT_NEWS_DATA = object()
+_DEFAULT_NEWS_SUMMARY = object()
+_DEFAULT_EXTENDED_HOURS = object()
 
 
 def setup_classification(
@@ -32,6 +52,168 @@ def setup_classification(
         kind=kind,
         status=status,
         direction=direction,
+    )
+
+
+def news_item(
+    *,
+    classification: str = "company_specific",
+    published_at: str = "2026-06-22T13:00:00+00:00",
+    is_generic: bool = False,
+    quality_flags: tuple[str, ...] = (),
+) -> NewsItem:
+    return NewsItem(
+        symbol="TEST",
+        headline="TEST reports a company update",
+        source="fixture",
+        published_at=published_at,
+        classification=classification,
+        reliability="high",
+        relevance_score=80,
+        impact_score=5,
+        is_generic=is_generic,
+        quality_score=80,
+        quality_flags=quality_flags,
+    )
+
+
+def news_summary(
+    *,
+    items: tuple[NewsItem, ...] = (),
+    strong_company_specific_count: int = 0,
+    sector_specific_count: int = 0,
+    generic_count: int = 0,
+    low_quality_count: int = 0,
+) -> NewsSummary:
+    return NewsSummary(
+        items=items,
+        top_items=items[:3],
+        strong_company_specific_count=strong_company_specific_count,
+        sector_specific_count=sector_specific_count,
+        generic_count=generic_count,
+        low_quality_count=low_quality_count,
+        average_relevance=80 if items else 0,
+        average_quality=80 if items else 0,
+        has_strong_company_catalyst=strong_company_specific_count > 0,
+        confidence_impact=0,
+        explanation="Fixture news summary.",
+    )
+
+
+def analysis_result(
+    *,
+    technical: TechnicalAnalysis | None = None,
+    volume_reliable: bool = True,
+    news_available: bool = True,
+    news_data: list[NewsItem] | None | object = _DEFAULT_NEWS_DATA,
+    summary: NewsSummary | None | object = _DEFAULT_NEWS_SUMMARY,
+    extended_hours_available: bool = True,
+    extended_hours: ExtendedHoursSummary | None | object = _DEFAULT_EXTENDED_HOURS,
+    freshness: Freshness = Freshness.REALTIME,
+    confidence_score: int = 78,
+    contradictions: tuple[Contradiction, ...] = (),
+    narrative_summary: NarrativeSummary | None = None,
+    price_timestamp: str = "2026-06-22T14:00:00-04:00",
+    data_limitations: tuple[str, ...] = (),
+) -> AnalysisResult:
+    technical = technical if technical is not None else technical_analysis()
+    if news_data is _DEFAULT_NEWS_DATA:
+        news_data = []
+    if summary is _DEFAULT_NEWS_SUMMARY:
+        summary = news_summary(items=tuple(news_data or ()))
+    if extended_hours is _DEFAULT_EXTENDED_HOURS:
+        extended_hours = ExtendedHoursSummary(
+            premarket_detected=True,
+            after_hours_detected=False,
+            regular_detected=True,
+            overnight_gap_pct=1.0,
+            overnight_support=99.7,
+            overnight_resistance=100.3,
+            abnormal_move=False,
+            note="Fixture extended-hours summary.",
+            prior_session_comparison_close=99.0,
+            premarket_price=100.0,
+            premarket_price_timestamp="2026-06-22T08:00:00-04:00",
+            premarket_change_pct=1.01,
+        )
+
+    quote_result = ProviderResult(
+        provider="fixture",
+        capability=ProviderCapability.QUOTE,
+        data=Quote(
+            symbol="TEST",
+            last=100.0,
+            timestamp=price_timestamp,
+            volume=1000 if volume_reliable else None,
+            extended_hours_available=extended_hours_available,
+        ),
+        timestamp=price_timestamp,
+        freshness=freshness,
+        latency_ms=1,
+        cost_tier=CostTier.CACHE,
+        cached=False,
+        errors=(),
+    )
+    news_result = ProviderResult(
+        provider="fixture",
+        capability=ProviderCapability.NEWS,
+        data=news_data if news_available else None,
+        timestamp="2026-06-22T14:00:00+00:00",
+        freshness=Freshness.RECENT_CACHE if news_available else Freshness.UNAVAILABLE,
+        latency_ms=1,
+        cost_tier=CostTier.CACHE,
+        cached=False,
+        errors=() if news_available else ("News unavailable.",),
+    )
+    data_status = DataStatus(
+        price=quote_result,
+        news=news_result,
+        volume_reliable=volume_reliable,
+        quote_extended_hours_available=extended_hours_available,
+        candle_extended_hours_available=extended_hours_available,
+        limitations=data_limitations,
+    )
+    confidence = ConfidenceBreakdown(
+        final_score=confidence_score,
+        band="Good confidence",
+        technical=70,
+        news=70,
+        data=70,
+        sector=70,
+    )
+    return AnalysisResult(
+        symbol="TEST",
+        mode=AnalysisMode.DEEP,
+        is_held=False,
+        position=None,
+        data_status=data_status,
+        confidence=confidence,
+        sections={"Summary": "Fixture analysis."},
+        news_summary=summary,
+        extended_hours=extended_hours,
+        narrative_summary=narrative_summary,
+        contradictions=contradictions,
+        technical_analysis=technical,
+    )
+
+
+def news_narrative(
+    *,
+    tag: str = "fixture_news_narrative",
+) -> NarrativeSummary:
+    signal = NarrativeSignal(
+        tag=tag,
+        label="fixture news narrative",
+        strength=70,
+        evidence_types=("news", "price_action"),
+        status="active",
+        explanation="Fixture narrative.",
+    )
+    return NarrativeSummary(
+        primary=signal,
+        signals=(signal,),
+        confidence_impact=0,
+        explanation="Fixture narrative summary.",
     )
 
 

@@ -143,8 +143,8 @@ class CatalystClassification:
 @dataclass(frozen=True)
 class SessionContext:
     current_session: str
-    premarket_detected: bool
-    after_hours_detected: bool
+    premarket_detected: bool | None
+    after_hours_detected: bool | None
     premarket_change_pct: float | None
     abnormal_move: bool | None
     overnight_support: float | None
@@ -186,6 +186,23 @@ class TradeIntelConfidence:
     band: str
     caps_applied: tuple[ConfidenceCap, ...] = field(default_factory=tuple)
     reason: str = ""
+
+
+@dataclass(frozen=True)
+class TradeIntelContext:
+    setup: SetupClassification
+    structure: SetupStructure
+    volume_confirmation: VolumeConfirmation
+    catalyst: CatalystClassification
+    session_context: SessionContext
+    confidence: TradeIntelConfidence
+    limitations: tuple[str, ...] = field(default_factory=tuple)
+
+    def __post_init__(self) -> None:
+        if self.structure.setup != self.setup:
+            raise ValueError(
+                "TradeIntelContext setup must match SetupStructure.setup."
+            )
 
 
 @dataclass(frozen=True)

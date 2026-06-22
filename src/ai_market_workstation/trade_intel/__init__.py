@@ -16,10 +16,21 @@ from ai_market_workstation.trade_intel.models import (
     SetupStatus,
     SetupStructure,
     TradeIntelConfidence,
+    TradeIntelContext,
     TradeIntelRequest,
     TradeIntelResult,
     VolumeConfirmation,
     VolumeState,
+)
+from ai_market_workstation.trade_intel.confidence import (
+    compute_trade_intel_confidence,
+    recognized_catalyst_contradictions,
+)
+from ai_market_workstation.trade_intel.context import (
+    build_session_context,
+    build_trade_intel_context,
+    classify_catalyst,
+    classify_volume,
 )
 from ai_market_workstation.trade_intel.setups import classify_setup
 from ai_market_workstation.trade_intel.structure import (
@@ -43,11 +54,18 @@ __all__ = [
     "SetupStatus",
     "SetupStructure",
     "TradeIntelConfidence",
+    "TradeIntelContext",
     "TradeIntelRequest",
     "TradeIntelResult",
     "VolumeConfirmation",
     "VolumeState",
+    "build_session_context",
     "build_setup_structure",
+    "build_trade_intel_context",
     "classify_setup",
+    "classify_catalyst",
+    "classify_volume",
+    "compute_trade_intel_confidence",
     "extract_level_anchors",
+    "recognized_catalyst_contradictions",
 ]

@@ -27,6 +27,7 @@ from ai_market_workstation.trade_intel import (  # noqa: E402
     SetupStatus,
     SetupStructure,
     TradeIntelConfidence,
+    TradeIntelContext,
     TradeIntelRequest,
     TradeIntelResult,
     VolumeConfirmation,
@@ -185,6 +186,61 @@ class TradeIntelContractTests(unittest.TestCase):
                 "limitations",
             },
         )
+
+    def test_trade_intel_context_rejects_mismatched_setup(self) -> None:
+        setup = SetupClassification(
+            kind=SetupKind.NONE,
+            status=SetupStatus.NO_CLEAR_SETUP,
+            direction=SetupDirection.NEUTRAL,
+        )
+        other_setup = SetupClassification(
+            kind=SetupKind.RANGE,
+            status=SetupStatus.DEVELOPING,
+            direction=SetupDirection.NEUTRAL,
+        )
+        structure = SetupStructure(
+            setup=other_setup,
+            support_anchor=None,
+            resistance_anchor=None,
+            invalidation=InvalidationCondition(
+                anchor_price=None,
+                condition="Unavailable.",
+                timeframe="unavailable",
+                derivation="unavailable",
+            ),
+            confirmation_needed=(),
+        )
+        with self.assertRaises(ValueError):
+            TradeIntelContext(
+                setup=setup,
+                structure=structure,
+                volume_confirmation=VolumeConfirmation(
+                    state=VolumeState.UNAVAILABLE,
+                    relative_volume=None,
+                    relative_volume_required=1.5,
+                    direction_aligned=None,
+                    reliable=False,
+                ),
+                catalyst=CatalystClassification(
+                    kind=CatalystKind.UNAVAILABLE,
+                    latest_age_hours=None,
+                ),
+                session_context=SessionContext(
+                    current_session="unavailable",
+                    premarket_detected=None,
+                    after_hours_detected=None,
+                    premarket_change_pct=None,
+                    abnormal_move=None,
+                    overnight_support=None,
+                    overnight_resistance=None,
+                    anchor_overlap=None,
+                ),
+                confidence=TradeIntelConfidence(
+                    base_score=0,
+                    final_score=0,
+                    band="Low confidence",
+                ),
+            )
 
     def test_result_contains_only_mv_tic_fields(self) -> None:
         result_field_names = {item.name for item in fields(TradeIntelResult)}
