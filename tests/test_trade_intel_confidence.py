@@ -343,6 +343,28 @@ class ConfidenceCapTests(unittest.TestCase):
         context = _context(setup, analysis=analysis)
         self.assertLessEqual(context.confidence.final_score, 42)
 
+    def test_nonbinding_cap_does_not_claim_confidence_was_reduced(self) -> None:
+        setup = _setup(
+            SetupKind.BREAKOUT,
+            SetupStatus.PENDING_CONFIRMATION,
+            SetupDirection.BULLISH,
+        )
+        technical = technical_analysis(
+            resistance=price_level(100.3, "resistance"),
+        )
+        analysis = analysis_result(
+            technical=technical,
+            volume_reliable=False,
+            confidence_score=27,
+        )
+        context = _context(setup, technical=technical, analysis=analysis)
+        self.assertEqual(context.confidence.final_score, 27)
+        self.assertIn(
+            "additional caps do not reduce it further",
+            context.confidence.reason,
+        )
+        self.assertNotIn("is capped at", context.confidence.reason)
+
     def test_caps_are_deterministic_and_lowest_wins(self) -> None:
         setup = _setup(
             SetupKind.BREAKOUT,

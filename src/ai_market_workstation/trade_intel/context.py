@@ -403,10 +403,15 @@ def _latest_news_age(
 
     latest = max(published)
     age = (reference - latest).total_seconds() / 3600
+    if age == 0:
+        return None, (
+            "Latest news age is unavailable because the provider reference "
+            "timestamp matches the latest item timestamp.",
+        )
     if age < 0:
-        return 0.0, (
+        return None, (
             "Latest news timestamp is after the provider reference timestamp; "
-            "age was bounded at zero.",
+            "age is unavailable.",
         )
     return round(age, 2), ()
 

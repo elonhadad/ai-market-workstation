@@ -291,6 +291,37 @@ class CatalystContextTests(unittest.TestCase):
         )
         self.assertEqual(result.latest_age_hours, 2.0)
 
+    def test_latest_age_is_unavailable_without_independent_reference(self) -> None:
+        item = news_item(published_at="2026-06-22T14:00:00+00:00")
+        result = classify_catalyst(
+            analysis_result(
+                news_data=[item],
+                summary=news_summary(
+                    items=(item,),
+                    strong_company_specific_count=1,
+                ),
+            )
+        )
+        self.assertIsNone(result.latest_age_hours)
+        self.assertIn(
+            "provider reference timestamp matches the latest item timestamp",
+            " ".join(result.limitations),
+        )
+
+    def test_future_news_timestamp_does_not_report_zero_age(self) -> None:
+        item = news_item(published_at="2026-06-22T15:00:00+00:00")
+        result = classify_catalyst(
+            analysis_result(
+                news_data=[item],
+                summary=news_summary(
+                    items=(item,),
+                    strong_company_specific_count=1,
+                ),
+            )
+        )
+        self.assertIsNone(result.latest_age_hours)
+        self.assertIn("age is unavailable", " ".join(result.limitations))
+
     def test_only_recognized_contradictions_are_surfaced(self) -> None:
         item = news_item()
         analysis = analysis_result(

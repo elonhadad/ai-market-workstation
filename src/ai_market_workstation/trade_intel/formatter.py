@@ -6,6 +6,7 @@ from ai_market_workstation.safety import (
     assert_safe_response,
     validate_trade_intel_text,
 )
+from ai_market_workstation.models import Freshness
 from ai_market_workstation.trade_intel.models import (
     CatalystKind,
     LevelAnchor,
@@ -48,20 +49,26 @@ def format_trade_intel(result: TradeIntelResult) -> str:
 def _format_setup(result: TradeIntelResult) -> str:
     setup = result.setup
     if setup.status is SetupStatus.NO_CLEAR_SETUP:
-        return (
+        answer = (
             f"{result.symbol}: NO_CLEAR_SETUP — no supported breakout, breakdown, "
             "reclaim, pullback, or range setup currently qualifies."
         )
-    if setup.status is SetupStatus.UNAVAILABLE:
+    elif setup.status is SetupStatus.UNAVAILABLE:
         reason = setup.limitations[0] if setup.limitations else (
             "required technical setup data is missing."
         )
-        return f"{result.symbol}: Setup unavailable — {_sentence(reason)}"
-    return (
-        f"{result.symbol}: {_label(setup.kind.value)} — "
-        f"{_label(setup.status.value).lower()} "
-        f"({_label(setup.direction.value).lower()})."
-    )
+        answer = f"{result.symbol}: Setup unavailable — {_sentence(reason)}"
+    else:
+        answer = (
+            f"{result.symbol}: {_label(setup.kind.value)} — "
+            f"{_label(setup.status.value).lower()} "
+            f"({_label(setup.direction.value).lower()})."
+        )
+
+    data_context = _setup_data_context(result)
+    if data_context:
+        answer += f" Data context: {data_context}."
+    return answer
 
 
 def _format_evidence(result: TradeIntelResult) -> str:
@@ -219,3 +226,25 @@ def _optional_bool(value: bool | None) -> str:
 
 def _optional_price(value: float | None) -> str:
     return "unavailable" if value is None else f"{value:.2f}"
+
+
+def _setup_data_context(result: TradeIntelResult) -> str:
+    labels: list[str] = []
+    price_freshness = result.data_status.price.freshness
+    if price_freshness in {
+        Freshness.DELAYED,
+        Freshness.STALE_CACHE,
+        Freshness.HISTORICAL_ONLY,
+        Freshness.UNAVAILABLE,
+    }:
+        labels.append(f"price {_label(price_freshness.value).lower()}")
+
+    candles = result.data_status.candles
+    if candles is not None and candles.freshness in {
+        Freshness.DELAYED,
+        Freshness.STALE_CACHE,
+        Freshness.HISTORICAL_ONLY,
+        Freshness.UNAVAILABLE,
+    }:
+        labels.append(f"candles {_label(candles.freshness.value).lower()}")
+    return "; ".join(labels)

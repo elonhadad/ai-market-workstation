@@ -17,6 +17,7 @@ from ai_market_workstation.trade_intel import (  # noqa: E402
     analyze_trade_intel_from_analysis,
     format_trade_intel,
 )
+from ai_market_workstation.models import Freshness  # noqa: E402
 from ai_market_workstation.safety import SafetyViolation  # noqa: E402
 from tests.fixtures.trade_intel_fixtures import (  # noqa: E402
     analysis_result,
@@ -166,6 +167,16 @@ class TradeIntelFormatterContractTests(unittest.TestCase):
         for cap in result.confidence.caps_applied:
             self.assertIn(f"{cap.maximum_score}% maximum", output)
             self.assertIn(cap.reason, output)
+
+    def test_stale_data_is_visible_in_setup_lead(self) -> None:
+        _, output = _report(
+            technical_analysis(
+                resistance=price_level(100.3, "resistance"),
+            ),
+            freshness=Freshness.STALE_CACHE,
+        )
+        setup_body = output.split("Setup\n", 1)[1].split("\n\n", 1)[0]
+        self.assertIn("Data context: price stale cache", setup_body)
 
     def test_weak_anchor_limitation_is_visible(self) -> None:
         _, output = _report(

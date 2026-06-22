@@ -170,6 +170,13 @@ def compute_trade_intel_confidence(
             f"MV-TIC confidence remains at the existing analysis confidence "
             f"of {base_score}% because no additional cap applies."
         )
+    elif base_score <= limiting.maximum_score:
+        reason = (
+            f"MV-TIC confidence remains at the existing analysis confidence "
+            f"of {base_score}%; additional caps do not reduce it further. "
+            f"The tightest cap is {limiting.maximum_score}% because "
+            f"{limiting.reason[0].lower() + limiting.reason[1:]}"
+        )
     else:
         reason = (
             f"MV-TIC starts from existing analysis confidence {base_score}% and "
