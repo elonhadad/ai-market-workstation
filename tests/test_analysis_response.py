@@ -10,6 +10,7 @@ from ai_market_workstation.analysis import _position_context, analyze_with_mocks
 from ai_market_workstation.models import AnalysisMode, AnalysisRequest, Position  # noqa: E402
 from ai_market_workstation.providers.unavailable import UnavailablePortfolioProvider  # noqa: E402
 from ai_market_workstation.response import format_analysis  # noqa: E402
+from ai_market_workstation.technical.models import TechnicalAnalysis  # noqa: E402
 
 
 class AnalysisResponseTests(unittest.TestCase):
@@ -144,6 +145,17 @@ class AnalysisResponseTests(unittest.TestCase):
         self.assertIn("Data status", result.sections)
         self.assertIn("Confidence", result.sections)
         self.assertIn("Risk notes", result.sections)
+
+    def test_analysis_result_exposes_existing_multi_timeframe_artifact(self) -> None:
+        for mode in (AnalysisMode.FAST, AnalysisMode.DEEP):
+            with self.subTest(mode=mode):
+                result = analyze_with_mocks(AnalysisRequest("INTC", mode))
+                self.assertIsInstance(result.technical_analysis, TechnicalAnalysis)
+                self.assertIsNotNone(result.technical)
+                self.assertEqual(
+                    result.technical.latest_close,
+                    result.technical_analysis.latest_close,
+                )
 
 
 if __name__ == "__main__":

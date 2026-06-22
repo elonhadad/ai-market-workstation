@@ -4,7 +4,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Generic, TypeVar
+from typing import TYPE_CHECKING, Generic, TypeVar
+
+if TYPE_CHECKING:
+    from ai_market_workstation.technical.models import TechnicalAnalysis
 
 
 class Freshness(str, Enum):
@@ -358,6 +361,7 @@ class AnalysisResult:
     explainability: ExplainabilitySummary | None = None
     contradictions: tuple[Contradiction, ...] = ()
     provenance: tuple[ProvenanceEntry, ...] = field(default_factory=tuple)
+    technical_analysis: TechnicalAnalysis | None = None
 
 
 class PortfolioQuestionKind(str, Enum):

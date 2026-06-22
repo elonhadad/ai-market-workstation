@@ -205,6 +205,7 @@ def analyze_with_router(
         explainability=explainability,
         contradictions=contradictions,
         provenance=provenance,
+        technical_analysis=technical_analysis,
     )
 
 

@@ -94,6 +94,8 @@ class AnalysisStillProducesValidOutputTests(unittest.TestCase):
         self.assertIsNotNone(ds_candles)
         self.assertIsNotNone(ds_candles.data)
         self.assertEqual(ds_candles.data[-1].close, result.technical.latest_close)
+        self.assertIsNotNone(result.technical_analysis)
+        self.assertEqual(ds_candles.data[-1].close, result.technical_analysis.latest_close)
 
 
 if __name__ == "__main__":
