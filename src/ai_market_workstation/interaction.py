@@ -27,6 +27,12 @@ from ai_market_workstation.models import (
 from ai_market_workstation.portfolio import analyze_portfolio_with_router
 from ai_market_workstation.response import format_analysis, format_portfolio_analysis, freshness_label
 from ai_market_workstation.safety import assert_safe_response
+from ai_market_workstation.symbol_comparison import (
+    SymbolComparisonItem,
+    SymbolComparisonResult,
+    compare_symbols,
+    format_symbol_comparison,
+)
 from ai_market_workstation.trade_intel import (
     TradeIntelQuestionFocus,
     TradeIntelResult,
@@ -38,6 +44,7 @@ from ai_market_workstation.trade_intel import (
 class InteractionIntent(str, Enum):
     ANALYSIS = "analysis"
     TRADE_INTEL = "trade_intel"
+    SYMBOL_COMPARISON = "symbol_comparison"
     POSITIONS = "positions"
     PORTFOLIO_ANALYSIS = "portfolio_analysis"
     UNKNOWN = "unknown"
@@ -61,6 +68,7 @@ class InteractionResult:
     analysis_results: tuple[AnalysisResult, ...] = ()
     portfolio_result: PortfolioAnalysisResult | None = None
     trade_intel_results: tuple[TradeIntelResult, ...] = ()
+    comparison_result: SymbolComparisonResult | None = None
 
 
 _TOKEN_RE = re.compile(r"\b[A-Za-z][A-Za-z0-9.]{0,5}\b")
@@ -146,6 +154,16 @@ _TRADE_INTEL_SETUP_HINTS = (
     "pullback",
     "range",
 )
+_COMPARISON_HINTS = (
+    "compare",
+    " versus ",
+    " vs ",
+    "which setup",
+    "which of these",
+    "rank these",
+    "rank the",
+    "deserves more attention",
+)
 _PORTFOLIO_SESSION_HINTS = (
     "premarket",
     "after-hours",
@@ -203,12 +221,33 @@ def route_query(
     symbols = _extract_symbols(clean_query, symbols_config_path=symbols_config_path)
     lowered = clean_query.lower()
 
-    if not symbols and context_symbols and any(hint in lowered for hint in _CONTEXT_HINTS):
+    if (
+        not symbols
+        and len(context_symbols) >= 2
+        and _looks_like_symbol_comparison(lowered)
+    ):
+        symbols = _dedupe_symbols(context_symbols)
+    elif not symbols and context_symbols and any(hint in lowered for hint in _CONTEXT_HINTS):
         symbols = _dedupe_symbols(context_symbols)
 
     mode = _infer_mode(lowered)
 
     if symbols:
+        if len(symbols) >= 2 and _looks_like_symbol_comparison(lowered):
+            return InteractionPlan(
+                query=clean_query,
+                intent=InteractionIntent.SYMBOL_COMPARISON,
+                symbols=symbols,
+                mode=AnalysisMode.DEEP,
+                engine_paths=tuple(
+                    _symbol_comparison_engine_path(symbol)
+                    for symbol in symbols
+                ),
+                reason=(
+                    "Explicit multi-symbol comparison routed to existing deep "
+                    "analysis and MV-TIC outputs with no additional provider calls."
+                ),
+            )
         trade_intel_focus = _trade_intel_focus(lowered)
         if trade_intel_focus is not None:
             return InteractionPlan(
@@ -330,15 +369,27 @@ def run_interaction(
             else analyze_with_configured_providers(request, config_path=config_path)
         )
         results.append(result)
-        if plan.intent is InteractionIntent.TRADE_INTEL:
+        if plan.intent in {
+            InteractionIntent.TRADE_INTEL,
+            InteractionIntent.SYMBOL_COMPARISON,
+        }:
             focus = plan.trade_intel_focus
-            if focus is None:
+            if (
+                plan.intent is InteractionIntent.TRADE_INTEL
+                and focus is None
+            ):
                 raise ValueError("Trade-intel interaction plan requires a focus.")
             trade_intel = analyze_trade_intel_from_analysis(result, plan.query)
             trade_intel_results.append(trade_intel)
-            rendered = format_trade_intel_answer(trade_intel, focus)
+            if plan.intent is InteractionIntent.TRADE_INTEL:
+                assert focus is not None
+                rendered = format_trade_intel_answer(trade_intel, focus)
+            else:
+                rendered = ""
         else:
             rendered = format_analysis(result)
+        if plan.intent is InteractionIntent.SYMBOL_COMPARISON:
+            continue
         if len(plan.symbols) > 1:
             heading = (
                 symbol
@@ -349,11 +400,30 @@ def run_interaction(
         else:
             outputs.append(rendered)
 
-    output = "\n\n---\n\n".join(outputs)
+    comparison_result = None
+    if plan.intent is InteractionIntent.SYMBOL_COMPARISON:
+        comparison_result = compare_symbols(
+            plan.query,
+            tuple(
+                SymbolComparisonItem(analysis=analysis, trade_intel=trade_intel)
+                for analysis, trade_intel in zip(
+                    results,
+                    trade_intel_results,
+                    strict=True,
+                )
+            ),
+        )
+        output = format_symbol_comparison(comparison_result)
+    else:
+        output = "\n\n---\n\n".join(outputs)
     section_name = (
-        "Trade intelligence"
-        if plan.intent is InteractionIntent.TRADE_INTEL
-        else "Analysis"
+        "Symbol comparison"
+        if plan.intent is InteractionIntent.SYMBOL_COMPARISON
+        else (
+            "Trade intelligence"
+            if plan.intent is InteractionIntent.TRADE_INTEL
+            else "Analysis"
+        )
     )
     assert_safe_response({section_name: output})
     return InteractionResult(
@@ -361,6 +431,7 @@ def run_interaction(
         output=output,
         analysis_results=tuple(results),
         trade_intel_results=tuple(trade_intel_results),
+        comparison_result=comparison_result,
     )
 
 
@@ -489,6 +560,10 @@ def _trade_intel_focus(
     return None
 
 
+def _looks_like_symbol_comparison(lowered_query: str) -> bool:
+    return any(hint in lowered_query for hint in _COMPARISON_HINTS)
+
+
 def _looks_like_raw_positions_request(lowered_query: str) -> bool:
     if not any(hint in lowered_query for hint in _POSITION_HINTS):
         return False
@@ -580,6 +655,15 @@ def _trade_intel_engine_path(
         "analyze_trade_intel_from_analysis -> "
         f"trade_intel.format_trade_intel_answer(focus={focus.value}) -> "
         "safety.assert_safe_response"
+    )
+
+
+def _symbol_comparison_engine_path(symbol: str) -> str:
+    return (
+        f"{symbol}: interaction.route_query -> AnalysisRequest(mode=deep) -> "
+        "analyze_with_mocks/analyze_with_configured_providers -> "
+        "analyze_trade_intel_from_analysis -> symbol_comparison.compare_symbols -> "
+        "symbol_comparison.format_symbol_comparison -> safety.assert_safe_response"
     )
 
 

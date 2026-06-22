@@ -110,6 +110,42 @@ class InteractionRoutingTests(unittest.TestCase):
                     TradeIntelQuestionFocus.SETUP,
                 )
 
+    def test_explicit_multi_symbol_questions_route_to_comparison(self) -> None:
+        cases = (
+            "Compare RGTI, QBTS, and IONQ",
+            "Compare DRAM vs MRVL",
+            "Which setup looks stronger: RGTI or QBTS?",
+            "Which of these symbols deserves more attention: RGTI or QBTS?",
+            "Rank these symbols by setup quality: RGTI, QBTS, IONQ",
+        )
+
+        for query in cases:
+            with self.subTest(query=query):
+                plan = route_query(query)
+                self.assertEqual(
+                    plan.intent,
+                    InteractionIntent.SYMBOL_COMPARISON,
+                )
+                self.assertGreaterEqual(len(plan.symbols), 2)
+                self.assertEqual(plan.mode, AnalysisMode.DEEP)
+                self.assertIsNone(plan.trade_intel_focus)
+                self.assertIn("compare_symbols", plan.engine_paths[0])
+
+    def test_contextual_comparison_uses_multiple_context_symbols(self) -> None:
+        plan = route_query(
+            "Which of these symbols deserves more attention?",
+            context_symbols=("RGTI", "QBTS", "IONQ"),
+        )
+
+        self.assertEqual(plan.intent, InteractionIntent.SYMBOL_COMPARISON)
+        self.assertEqual(plan.symbols, ("RGTI", "QBTS", "IONQ"))
+
+    def test_single_symbol_compare_fails_back_to_general_analysis(self) -> None:
+        plan = route_query("Compare RGTI")
+
+        self.assertEqual(plan.intent, InteractionIntent.ANALYSIS)
+        self.assertEqual(plan.symbols, ("RGTI",))
+
     def test_contextual_breakdown_question_routes_to_mv_tic(self) -> None:
         plan = route_query(
             "Is this breakdown dangerous or noise?",
@@ -296,6 +332,41 @@ class InteractionExecutionTests(unittest.TestCase):
         self.assertEqual(analyze.call_count, 1)
         self.assertEqual(len(result.analysis_results), 1)
         self.assertEqual(len(result.trade_intel_results), 1)
+
+    def test_comparison_produces_one_synthesized_report(self) -> None:
+        result = run_interaction(
+            "Compare INTC and MU",
+            providers="mock",
+        )
+
+        self.assertEqual(
+            result.plan.intent,
+            InteractionIntent.SYMBOL_COMPARISON,
+        )
+        self.assertEqual(len(result.analysis_results), 2)
+        self.assertEqual(len(result.trade_intel_results), 2)
+        self.assertIsNotNone(result.comparison_result)
+        self.assertTrue(result.output.startswith("Answer\n"))
+        self.assertIn("Compared symbols\n", result.output)
+        self.assertIn("Strongest setup\n", result.output)
+        self.assertIn("Key invalidations\n", result.output)
+        self.assertNotIn("\n---\n", result.output)
+        self.assertNotIn("Fast read\n", result.output)
+        validate_advisory_text(result.output)
+
+    def test_comparison_analyzes_each_symbol_once(self) -> None:
+        with patch(
+            "ai_market_workstation.interaction.analyze_with_mocks",
+            wraps=interaction_module.analyze_with_mocks,
+        ) as analyze:
+            result = run_interaction(
+                "Compare INTC and MU",
+                providers="mock",
+            )
+
+        self.assertEqual(analyze.call_count, 2)
+        self.assertEqual(len(result.analysis_results), 2)
+        self.assertEqual(len(result.trade_intel_results), 2)
 
     def test_held_and_non_held_framing_comes_from_engine(self) -> None:
         held = run_interaction("Analyze INTC", providers="mock")
