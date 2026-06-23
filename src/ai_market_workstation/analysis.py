@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from contextlib import nullcontext
+
 from ai_market_workstation.confidence import compute_confidence
 from ai_market_workstation.config import load_finnhub_config, load_ibkr_config, load_yahoo_config
 from ai_market_workstation.contradictions import detect_contradictions
@@ -92,6 +94,17 @@ def analyze_with_configured_providers(
 
 
 def analyze_with_router(
+    request: AnalysisRequest,
+    router: DataRouter,
+    memory_store: MarketMemoryStore | None = None,
+) -> AnalysisResult:
+    action_cache = getattr(router, "action_cache", None)
+    context = action_cache() if callable(action_cache) else nullcontext(router)
+    with context:
+        return _analyze_with_router(request, router, memory_store=memory_store)
+
+
+def _analyze_with_router(
     request: AnalysisRequest,
     router: DataRouter,
     memory_store: MarketMemoryStore | None = None,

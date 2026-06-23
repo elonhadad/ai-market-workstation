@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections import Counter
 import sys
 import unittest
 from dataclasses import replace
@@ -10,7 +11,303 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from ai_market_workstation.analysis import build_configured_router, build_mock_router  # noqa: E402
 from ai_market_workstation.market_session import EASTERN  # noqa: E402
-from ai_market_workstation.models import Candle, CostTier, Freshness, NewsItem, ProviderCapability, ProviderResult, Quote  # noqa: E402
+from ai_market_workstation.models import (  # noqa: E402
+    AnalysisMode,
+    Candle,
+    CostTier,
+    Freshness,
+    NewsItem,
+    PortfolioAnalysisRequest,
+    PortfolioQuestionKind,
+    Position,
+    ProviderCapability,
+    ProviderResult,
+    Quote,
+)
+from ai_market_workstation.portfolio import analyze_portfolio_with_router  # noqa: E402
+from ai_market_workstation.router import DataRouter, RouterMetrics  # noqa: E402
+
+
+class CountingQuoteProvider:
+    name = "counting_quote"
+
+    def __init__(self) -> None:
+        self.calls: Counter[str] = Counter()
+
+    def get_quote(self, symbol: str) -> ProviderResult[Quote]:
+        upper = symbol.upper()
+        self.calls[upper] += 1
+        return ProviderResult(
+            provider=self.name,
+            capability=ProviderCapability.QUOTE,
+            data=Quote(upper, 100.0, "2026-06-23T14:00:00Z", volume=1000),
+            timestamp="2026-06-23T14:00:00Z",
+            freshness=Freshness.DELAYED,
+            latency_ms=1,
+            cost_tier=CostTier.CACHE,
+            cached=False,
+        )
+
+
+class CountingNewsProvider:
+    name = "counting_news"
+
+    def __init__(self) -> None:
+        self.calls: Counter[str] = Counter()
+
+    def get_news(self, symbol: str) -> ProviderResult[list[NewsItem]]:
+        upper = symbol.upper()
+        self.calls[upper] += 1
+        return ProviderResult(
+            provider=self.name,
+            capability=ProviderCapability.NEWS,
+            data=[],
+            timestamp="2026-06-23T14:00:00Z",
+            freshness=Freshness.RECENT_CACHE,
+            latency_ms=1,
+            cost_tier=CostTier.CACHE,
+            cached=False,
+        )
+
+
+class CountingCandleProvider:
+    def __init__(self, name: str = "counting_candles", *, available: bool = True) -> None:
+        self.name = name
+        self.available = available
+        self.calls: Counter[tuple[str, str, str, bool]] = Counter()
+
+    def get_candles(
+        self,
+        symbol: str,
+        timeframe: str,
+        extended_hours: bool = True,
+        duration: str = "1 D",
+    ) -> ProviderResult[list[Candle]]:
+        upper = symbol.upper()
+        self.calls[(upper, timeframe, duration, extended_hours)] += 1
+        if not self.available:
+            return ProviderResult(
+                provider=self.name,
+                capability=ProviderCapability.CANDLES,
+                data=None,
+                timestamp="2026-06-23T14:00:00Z",
+                freshness=Freshness.UNAVAILABLE,
+                latency_ms=1,
+                cost_tier=CostTier.CACHE,
+                cached=False,
+                errors=(f"{self.name} unavailable for {upper}",),
+                reliability_score=0,
+            )
+        candles = [
+            Candle(upper, timeframe, "2026-06-23T13:50:00Z", 99.0, 101.0, 98.5, 100.0, 1000, extended_hours),
+            Candle(upper, timeframe, "2026-06-23T13:55:00Z", 100.0, 102.0, 99.5, 101.0, 1200, extended_hours),
+            Candle(upper, timeframe, "2026-06-23T14:00:00Z", 101.0, 103.0, 100.5, 102.0, 1400, extended_hours),
+        ]
+        return ProviderResult(
+            provider=self.name,
+            capability=ProviderCapability.CANDLES,
+            data=candles,
+            timestamp=candles[-1].timestamp,
+            freshness=Freshness.HISTORICAL_ONLY,
+            latency_ms=1,
+            cost_tier=CostTier.CACHE,
+            cached=False,
+        )
+
+
+class CountingPortfolioProvider:
+    name = "counting_portfolio"
+
+    def __init__(self, symbols: tuple[str, ...] = ("INTC",)) -> None:
+        self.positions_calls = 0
+        self.position_calls: Counter[str] = Counter()
+        self.positions = tuple(
+            Position(
+                symbol=symbol,
+                quantity=10,
+                average_cost=90.0,
+                market_value=1000.0,
+                unrealized_pnl=100.0,
+                unrealized_pnl_pct=10.0,
+                snapshot_time="2026-06-23T14:00:00Z",
+                concentration_pct=5.0,
+                correlation_cluster=None,
+            )
+            for symbol in symbols
+        )
+
+    def get_positions(self) -> ProviderResult[list[Position]]:
+        self.positions_calls += 1
+        return ProviderResult(
+            provider=self.name,
+            capability=ProviderCapability.PORTFOLIO,
+            data=list(self.positions),
+            timestamp="2026-06-23T14:00:00Z",
+            freshness=Freshness.DELAYED,
+            latency_ms=1,
+            cost_tier=CostTier.CACHE,
+            cached=False,
+        )
+
+    def get_position(self, symbol: str) -> ProviderResult[Position]:
+        upper = symbol.upper()
+        self.position_calls[upper] += 1
+        position = next((item for item in self.positions if item.symbol == upper), None)
+        return ProviderResult(
+            provider=self.name,
+            capability=ProviderCapability.POSITION,
+            data=position,
+            timestamp="2026-06-23T14:00:00Z",
+            freshness=Freshness.DELAYED,
+            latency_ms=1,
+            cost_tier=CostTier.CACHE,
+            cached=False,
+        )
+
+
+class RouterActionCacheTests(unittest.TestCase):
+    def test_action_cache_collapses_duplicate_candle_calls_within_one_action(self) -> None:
+        candle_provider = CountingCandleProvider()
+        router = DataRouter(
+            quote_providers=(),
+            news_providers=(),
+            portfolio_provider=CountingPortfolioProvider(),
+            candle_providers=(candle_provider,),
+            metrics=RouterMetrics(enabled=True),
+        )
+
+        with router.action_cache():
+            first = router.get_candles("spy", "5 mins", extended_hours=True, duration="1 D")
+            second = router.get_candles("SPY", "5 mins", extended_hours=True, duration="1 D")
+
+        self.assertIs(first, second)
+        self.assertEqual(candle_provider.calls[("SPY", "5 mins", "1 D", True)], 1)
+        self.assertEqual(router.metrics.call_count(), 1)
+        self.assertEqual(router.metrics.by_capability(), {"candles": 1})
+
+        with router.action_cache():
+            third = router.get_candles("SPY", "5 mins", extended_hours=True, duration="1 D")
+
+        self.assertIsNot(first, third)
+        self.assertEqual(candle_provider.calls[("SPY", "5 mins", "1 D", True)], 2)
+        self.assertEqual(router.metrics.call_count(), 2)
+
+    def test_action_cache_covers_quote_news_positions_and_position_lookup(self) -> None:
+        quote_provider = CountingQuoteProvider()
+        news_provider = CountingNewsProvider()
+        portfolio_provider = CountingPortfolioProvider(("INTC",))
+        router = DataRouter(
+            quote_providers=(quote_provider,),
+            news_providers=(news_provider,),
+            portfolio_provider=portfolio_provider,
+            candle_providers=(),
+            metrics=RouterMetrics(enabled=True),
+        )
+
+        with router.action_cache():
+            first_quote = router.get_quote("intc")
+            second_quote = router.get_quote("INTC")
+            first_news = router.get_news("intc")
+            second_news = router.get_news("INTC")
+            first_positions = router.get_positions()
+            second_positions = router.get_positions()
+            first_position = router.get_position("intc")
+            second_position = router.get_position("INTC")
+
+        self.assertIs(first_quote, second_quote)
+        self.assertIs(first_news, second_news)
+        self.assertIs(first_positions, second_positions)
+        self.assertIs(first_position, second_position)
+        self.assertEqual(first_position.data.symbol, "INTC")
+        self.assertEqual(quote_provider.calls["INTC"], 1)
+        self.assertEqual(news_provider.calls["INTC"], 1)
+        self.assertEqual(portfolio_provider.positions_calls, 1)
+        self.assertEqual(portfolio_provider.position_calls, Counter())
+        self.assertEqual(
+            router.metrics.by_capability(),
+            {"quote": 1, "news": 1, "portfolio": 1},
+        )
+
+    def test_action_cache_does_not_leak_provider_errors_between_actions(self) -> None:
+        candle_provider = CountingCandleProvider(available=False)
+        router = DataRouter(
+            quote_providers=(),
+            news_providers=(),
+            portfolio_provider=CountingPortfolioProvider(),
+            candle_providers=(candle_provider,),
+            metrics=RouterMetrics(enabled=True),
+        )
+
+        with router.action_cache():
+            first = router.get_candles("DRAM", "5 mins", extended_hours=True, duration="1 D")
+            second = router.get_candles("DRAM", "5 mins", extended_hours=True, duration="1 D")
+
+        self.assertIs(first, second)
+        self.assertFalse(first.available)
+        self.assertIn("unavailable", first.errors[0])
+        self.assertEqual(candle_provider.calls[("DRAM", "5 mins", "1 D", True)], 1)
+
+        with router.action_cache():
+            third = router.get_candles("DRAM", "5 mins", extended_hours=True, duration="1 D")
+
+        self.assertIsNot(first, third)
+        self.assertFalse(third.available)
+        self.assertEqual(candle_provider.calls[("DRAM", "5 mins", "1 D", True)], 2)
+
+    def test_action_cache_preserves_fallback_result_within_one_action(self) -> None:
+        primary = CountingCandleProvider("primary_ibkr", available=False)
+        fallback = CountingCandleProvider("fallback_yahoo", available=True)
+        router = DataRouter(
+            quote_providers=(),
+            news_providers=(),
+            portfolio_provider=CountingPortfolioProvider(),
+            candle_providers=(primary, fallback),
+            metrics=RouterMetrics(enabled=True),
+        )
+
+        with router.action_cache():
+            first = router.get_candles("DRAM", "5 mins", extended_hours=True, duration="1 D")
+            second = router.get_candles("DRAM", "5 mins", extended_hours=True, duration="1 D")
+
+        self.assertIs(first, second)
+        self.assertTrue(first.available)
+        self.assertEqual(first.provider, "fallback_yahoo")
+        self.assertEqual(first.fallback_chain, ("primary_ibkr", "fallback_yahoo"))
+        self.assertTrue(first.is_fallback)
+        self.assertEqual(primary.calls[("DRAM", "5 mins", "1 D", True)], 1)
+        self.assertEqual(fallback.calls[("DRAM", "5 mins", "1 D", True)], 1)
+
+        with router.action_cache():
+            router.get_candles("DRAM", "5 mins", extended_hours=True, duration="1 D")
+
+        self.assertEqual(primary.calls[("DRAM", "5 mins", "1 D", True)], 2)
+        self.assertEqual(fallback.calls[("DRAM", "5 mins", "1 D", True)], 2)
+
+    def test_portfolio_analysis_collapses_duplicate_default_sector_candles(self) -> None:
+        candle_provider = CountingCandleProvider()
+        portfolio_provider = CountingPortfolioProvider(("RGTI", "QBTS"))
+        router = DataRouter(
+            quote_providers=(CountingQuoteProvider(),),
+            news_providers=(CountingNewsProvider(),),
+            portfolio_provider=portfolio_provider,
+            candle_providers=(candle_provider,),
+            metrics=RouterMetrics(enabled=True),
+        )
+
+        analyze_portfolio_with_router(
+            PortfolioAnalysisRequest(
+                kind=PortfolioQuestionKind.BRIEFING,
+                mode=AnalysisMode.DEEP,
+            ),
+            router,
+        )
+
+        self.assertEqual(candle_provider.calls[("SPY", "5 mins", "1 D", True)], 1)
+        self.assertEqual(candle_provider.calls[("QQQ", "5 mins", "1 D", True)], 1)
+        self.assertEqual(candle_provider.calls[("RGTI", "5 mins", "1 D", True)], 1)
+        self.assertEqual(candle_provider.calls[("QBTS", "5 mins", "1 D", True)], 1)
+        self.assertEqual(portfolio_provider.positions_calls, 1)
+        self.assertEqual(portfolio_provider.position_calls, Counter())
 
 
 class RouterTests(unittest.TestCase):

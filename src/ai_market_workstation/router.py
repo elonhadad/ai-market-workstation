@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from time import perf_counter
-from typing import Any
+from typing import Any, Iterator
 
 from ai_market_workstation.models import (
     AccountSummary,
@@ -120,6 +121,41 @@ class DataRouter:
         self.account_provider = account_provider
         self.health_provider = health_provider
         self.metrics = metrics or RouterMetrics()
+        self._action_cache: dict[tuple[Any, ...], ProviderResult[Any]] | None = None
+        self._action_cache_depth = 0
+
+    @contextmanager
+    def action_cache(self) -> Iterator["DataRouter"]:
+        """Enable a short-lived request cache for one user-visible action.
+
+        The cache is intentionally scoped to this context manager. Nested
+        engine calls share the same cache, and the cache is discarded when the
+        outermost action exits. Cache hits are not recorded as provider calls in
+        RouterMetrics, so metrics continue to represent actual provider
+        traffic rather than router lookups.
+        """
+
+        created = self._action_cache is None
+        if created:
+            self._action_cache = {}
+        self._action_cache_depth += 1
+        try:
+            yield self
+        finally:
+            self._action_cache_depth -= 1
+            if created:
+                self._action_cache = None
+                self._action_cache_depth = 0
+
+    def _cache_get(self, key: tuple[Any, ...]) -> ProviderResult[Any] | None:
+        if self._action_cache is None:
+            return None
+        return self._action_cache.get(key)
+
+    def _cache_set(self, key: tuple[Any, ...], result: ProviderResult[Any]) -> ProviderResult[Any]:
+        if self._action_cache is not None:
+            self._action_cache[key] = result
+        return result
 
     def _record(
         self,
@@ -150,22 +186,37 @@ class DataRouter:
         )
 
     def get_quote(self, symbol: str) -> ProviderResult[Quote]:
+        key = _cache_key(ProviderCapability.QUOTE, symbol)
+        if cached := self._cache_get(key):
+            return cached
         start = perf_counter()
         result = self._first_available(symbol, ProviderCapability.QUOTE, self.quote_providers)
         elapsed_ms = (perf_counter() - start) * 1000.0
         self._record(ProviderCapability.QUOTE, result, elapsed_ms, symbol=symbol)
-        return result
+        return self._cache_set(key, result)
 
     def get_news(self, symbol: str) -> ProviderResult[list[NewsItem]]:
+        key = _cache_key(ProviderCapability.NEWS, symbol)
+        if cached := self._cache_get(key):
+            return cached
         start = perf_counter()
         result = self._first_available(symbol, ProviderCapability.NEWS, self.news_providers)
         elapsed_ms = (perf_counter() - start) * 1000.0
         self._record(ProviderCapability.NEWS, result, elapsed_ms, symbol=symbol)
-        return result
+        return self._cache_set(key, result)
 
     def get_candles(
         self, symbol: str, timeframe: str, extended_hours: bool = True, duration: str = "1 D"
     ) -> ProviderResult[list[Candle]]:
+        key = _cache_key(
+            ProviderCapability.CANDLES,
+            symbol,
+            timeframe=timeframe,
+            duration=duration,
+            extended_hours=extended_hours,
+        )
+        if cached := self._cache_get(key):
+            return cached
         start = perf_counter()
         fallback_chain: list[str] = []
         last_result: ProviderResult[list[Candle]] | None = None
@@ -199,7 +250,7 @@ class DataRouter:
                     duration=duration,
                     extended_hours=extended_hours,
                 )
-                return resolved
+                return self._cache_set(key, resolved)
         if last_result is None:
             raise ValueError("No candle providers configured")
         elapsed_ms = (perf_counter() - start) * 1000.0
@@ -212,7 +263,7 @@ class DataRouter:
             duration=duration,
             extended_hours=extended_hours,
         )
-        return last_result
+        return self._cache_set(key, last_result)
 
     def get_account_summary(self) -> ProviderResult[AccountSummary]:
         if self.account_provider is None:
@@ -229,18 +280,30 @@ class DataRouter:
         return self.health_provider.check_health()
 
     def get_positions(self) -> ProviderResult[list[Position]]:
+        key = (ProviderCapability.PORTFOLIO,)
+        if cached := self._cache_get(key):
+            return cached
         start = perf_counter()
         result = self.portfolio_provider.get_positions()
         elapsed_ms = (perf_counter() - start) * 1000.0
         self._record(ProviderCapability.PORTFOLIO, result, elapsed_ms)
-        return result
+        return self._cache_set(key, result)
 
     def get_position(self, symbol: str) -> ProviderResult[Position]:
+        key = _cache_key(ProviderCapability.POSITION, symbol)
+        if cached := self._cache_get(key):
+            return cached
+        positions = self._cache_get((ProviderCapability.PORTFOLIO,))
+        if positions is not None:
+            return self._cache_set(
+                key,
+                _position_result_from_positions(symbol, positions),
+            )
         start = perf_counter()
         result = self.portfolio_provider.get_position(symbol)
         elapsed_ms = (perf_counter() - start) * 1000.0
         self._record(ProviderCapability.POSITION, result, elapsed_ms, symbol=symbol)
-        return result
+        return self._cache_set(key, result)
 
     def get_data_status(
         self,
@@ -367,6 +430,51 @@ class DataRouter:
             errors=last_result.errors,
             is_fallback=True,
         )
+
+
+def _cache_key(
+    capability: ProviderCapability,
+    symbol: str,
+    *,
+    timeframe: str | None = None,
+    duration: str | None = None,
+    extended_hours: bool | None = None,
+) -> tuple[Any, ...]:
+    return (
+        capability,
+        symbol.strip().upper(),
+        timeframe,
+        duration,
+        extended_hours,
+    )
+
+
+def _position_result_from_positions(
+    symbol: str,
+    positions: ProviderResult[list[Position]],
+) -> ProviderResult[Position]:
+    normalized = symbol.strip().upper()
+    position = None
+    if positions.data is not None:
+        position = next(
+            (item for item in positions.data if item.symbol.strip().upper() == normalized),
+            None,
+        )
+    return ProviderResult(
+        provider=positions.provider,
+        capability=ProviderCapability.POSITION,
+        data=position,
+        timestamp=positions.timestamp,
+        freshness=positions.freshness,
+        latency_ms=positions.latency_ms,
+        cost_tier=positions.cost_tier,
+        cached=positions.cached,
+        fallback_chain=positions.fallback_chain,
+        confidence_impact=positions.confidence_impact,
+        reliability_score=positions.reliability_score,
+        errors=positions.errors if not positions.available else (),
+        is_fallback=positions.is_fallback,
+    )
 
 
 def active_candle_staleness_warning(candles: Sequence[Candle] | None, *, now: datetime | None = None) -> str | None:

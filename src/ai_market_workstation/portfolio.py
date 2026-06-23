@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 from collections.abc import Iterable
 from datetime import datetime
 
@@ -74,6 +75,24 @@ SESSION_QUESTION_KINDS = frozenset(
 
 
 def analyze_portfolio_with_router(
+    request: PortfolioAnalysisRequest,
+    router,
+    memory_store=None,
+    *,
+    now: datetime | None = None,
+) -> PortfolioAnalysisResult:
+    action_cache = getattr(router, "action_cache", None)
+    context = action_cache() if callable(action_cache) else nullcontext(router)
+    with context:
+        return _analyze_portfolio_with_router(
+            request,
+            router,
+            memory_store=memory_store,
+            now=now,
+        )
+
+
+def _analyze_portfolio_with_router(
     request: PortfolioAnalysisRequest,
     router,
     memory_store=None,

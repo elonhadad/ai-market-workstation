@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import Enum
@@ -180,6 +181,26 @@ def resolve_daily_attention_scope(
 
 
 def analyze_daily_attention(
+    question: str,
+    router,
+    *,
+    symbols_config_path: str | Path = "config/symbols.yaml",
+    degraded: bool = False,
+    now: datetime | None = None,
+) -> DailyAttentionResult:
+    action_cache = getattr(router, "action_cache", None)
+    context = action_cache() if callable(action_cache) else nullcontext(router)
+    with context:
+        return _analyze_daily_attention(
+            question,
+            router,
+            symbols_config_path=symbols_config_path,
+            degraded=degraded,
+            now=now,
+        )
+
+
+def _analyze_daily_attention(
     question: str,
     router,
     *,
