@@ -487,6 +487,7 @@ class IbkrInsyncApp(_IbkrAppProtocol):
             whatToShow="TRADES",
             useRTH=not extended_hours,
             formatDate=1,
+            timeout=timeout_seconds,
         )
         return [
             Candle(

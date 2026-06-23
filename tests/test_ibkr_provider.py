@@ -158,6 +158,44 @@ class FakeQuoteIb:
         return None
 
 
+class FakeHistoricalDataIb:
+    def __init__(self) -> None:
+        self.request: dict[str, object] | None = None
+
+    def reqHistoricalData(
+        self,
+        contract,
+        *,
+        endDateTime: str,
+        durationStr: str,
+        barSizeSetting: str,
+        whatToShow: str,
+        useRTH: bool,
+        formatDate: int,
+        timeout: float,
+    ) -> list[SimpleNamespace]:
+        self.request = {
+            "contract": contract,
+            "endDateTime": endDateTime,
+            "durationStr": durationStr,
+            "barSizeSetting": barSizeSetting,
+            "whatToShow": whatToShow,
+            "useRTH": useRTH,
+            "formatDate": formatDate,
+            "timeout": timeout,
+        }
+        return [
+            SimpleNamespace(
+                date="2026-05-12T14:30:00Z",
+                open=35.0,
+                high=35.5,
+                low=34.9,
+                close=35.25,
+                volume=1000,
+            )
+        ]
+
+
 def _portfolio_row(
     symbol: str,
     *,
@@ -309,6 +347,31 @@ class IbkrProviderTests(unittest.TestCase):
                 self.assertIsNone(quote.prior_session_comparison_close)
                 self.assertIsNone(quote.prior_session_comparison_close_source)
                 self.assertIsNone(quote.prior_session_comparison_close_semantics)
+
+    def test_ibkr_adapter_forwards_historical_candle_timeout(self) -> None:
+        fake_ib = FakeHistoricalDataIb()
+        app = IbkrInsyncApp.__new__(IbkrInsyncApp)
+        app._ib = fake_ib
+        app._stock_type = lambda symbol, exchange, currency: SimpleNamespace(
+            symbol=symbol,
+            exchange=exchange,
+            currency=currency,
+        )
+
+        candles = app.request_candles(
+            "DRAM",
+            "5 mins",
+            "1 D",
+            extended_hours=True,
+            timeout_seconds=5,
+        )
+
+        self.assertEqual(len(candles), 1)
+        self.assertIsNotNone(fake_ib.request)
+        self.assertEqual(fake_ib.request["timeout"], 5)
+        self.assertEqual(fake_ib.request["durationStr"], "1 D")
+        self.assertEqual(fake_ib.request["barSizeSetting"], "5 mins")
+        self.assertFalse(fake_ib.request["useRTH"])
 
     def test_rejects_unknown_market_data_type_without_connecting(self) -> None:
         fake = FakeIbkrApp()
