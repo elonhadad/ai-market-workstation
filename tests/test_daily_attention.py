@@ -7,6 +7,7 @@ from datetime import datetime
 from pathlib import Path
 from unittest.mock import patch
 
+from ai_market_workstation.analysis import analyze_with_router
 from ai_market_workstation.daily_attention import (
     DAILY_ATTENTION_MAX_SYMBOLS,
     AttentionLane,
@@ -17,16 +18,26 @@ from ai_market_workstation.daily_attention import (
     load_daily_attention_config,
     resolve_daily_attention_scope,
 )
+from ai_market_workstation.interaction import run_interaction
 from ai_market_workstation.models import (
     AnalysisMode,
+    AnalysisRequest,
+    Candle,
+    CostTier,
     Freshness,
+    NewsItem,
     PortfolioAnalysisRequest,
     PortfolioAnalysisResult,
     PortfolioConfidenceBreakdown,
     PortfolioPositionAssessment,
     PortfolioQuestionKind,
     PortfolioRankingItem,
+    Position,
+    ProviderCapability,
+    ProviderResult,
+    Quote,
 )
+from ai_market_workstation.router import DataRouter, RouterMetrics
 from tests.fixtures.trade_intel_fixtures import (
     analysis_result,
     pattern,
@@ -144,6 +155,296 @@ def _write_config(path: Path, *, symbols: tuple[str, ...]) -> None:
         "      symbols:\n"
         f"{symbol_lines}\n"
     )
+
+
+class _PolicyQuoteProvider:
+    name = "fixture_quote"
+
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+
+    def get_quote(self, symbol: str) -> ProviderResult[Quote]:
+        upper = symbol.upper()
+        self.calls.append(upper)
+        quote = Quote(
+            upper,
+            100.0,
+            "2026-06-23T14:00:00Z",
+            volume=1000,
+            prior_session_comparison_close=99.0,
+        )
+        return ProviderResult(
+            provider=self.name,
+            capability=ProviderCapability.QUOTE,
+            data=quote,
+            timestamp=quote.timestamp,
+            freshness=Freshness.DELAYED,
+            latency_ms=1,
+            cost_tier=CostTier.CACHE,
+            cached=False,
+        )
+
+
+class _PolicyNewsProvider:
+    name = "fixture_news"
+
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+
+    def get_news(self, symbol: str) -> ProviderResult[list[NewsItem]]:
+        upper = symbol.upper()
+        self.calls.append(upper)
+        return ProviderResult(
+            provider=self.name,
+            capability=ProviderCapability.NEWS,
+            data=[],
+            timestamp="2026-06-23T14:00:00Z",
+            freshness=Freshness.RECENT_CACHE,
+            latency_ms=1,
+            cost_tier=CostTier.CACHE,
+            cached=False,
+        )
+
+
+class _PolicyPortfolioProvider:
+    name = "fixture_portfolio"
+
+    def __init__(self, symbols: tuple[str, ...] = ("DRAM",)) -> None:
+        self.positions = tuple(
+            Position(
+                symbol=symbol,
+                quantity=10,
+                average_cost=90.0,
+                market_value=1000.0,
+                unrealized_pnl=100.0,
+                unrealized_pnl_pct=10.0,
+                snapshot_time="2026-06-23T14:00:00Z",
+                concentration_pct=5.0,
+                correlation_cluster=None,
+            )
+            for symbol in symbols
+        )
+
+    def get_positions(self) -> ProviderResult[list[Position]]:
+        return ProviderResult(
+            provider=self.name,
+            capability=ProviderCapability.PORTFOLIO,
+            data=list(self.positions),
+            timestamp="2026-06-23T14:00:00Z",
+            freshness=Freshness.DELAYED,
+            latency_ms=1,
+            cost_tier=CostTier.CACHE,
+            cached=False,
+        )
+
+    def get_position(self, symbol: str) -> ProviderResult[Position]:
+        upper = symbol.upper()
+        position = next((item for item in self.positions if item.symbol == upper), None)
+        return ProviderResult(
+            provider=self.name,
+            capability=ProviderCapability.POSITION,
+            data=position,
+            timestamp="2026-06-23T14:00:00Z",
+            freshness=Freshness.DELAYED,
+            latency_ms=1,
+            cost_tier=CostTier.CACHE,
+            cached=False,
+        )
+
+
+class _PolicyCandleProvider:
+    def __init__(
+        self,
+        name: str,
+        *,
+        available: bool = True,
+        is_fallback: bool = False,
+    ) -> None:
+        self.name = name
+        self.available = available
+        self.is_fallback = is_fallback
+        self.calls: list[tuple[str, str, str, bool]] = []
+
+    def get_candles(
+        self,
+        symbol: str,
+        timeframe: str,
+        extended_hours: bool = True,
+        duration: str = "1 D",
+    ) -> ProviderResult[list[Candle]]:
+        upper = symbol.upper()
+        self.calls.append((upper, timeframe, duration, extended_hours))
+        if not self.available:
+            return ProviderResult(
+                provider=self.name,
+                capability=ProviderCapability.CANDLES,
+                data=None,
+                timestamp="2026-06-23T14:00:00Z",
+                freshness=Freshness.UNAVAILABLE,
+                latency_ms=1,
+                cost_tier=CostTier.FREE_UNOFFICIAL if self.is_fallback else CostTier.PREMIUM_LOCAL,
+                cached=False,
+                errors=(f"{self.name} unavailable for {upper}",),
+                reliability_score=0,
+                is_fallback=self.is_fallback,
+            )
+
+        count = 30 if timeframe == "5 mins" else 20 if timeframe == "15 mins" else 10
+        candles = []
+        for index in range(count):
+            open_ = 99.0 + index * 0.03
+            close = open_ + 0.05
+            candles.append(
+                Candle(
+                    upper,
+                    timeframe,
+                    f"2026-06-23T13:{index % 60:02d}:00Z",
+                    round(open_, 2),
+                    round(close + 0.4, 2),
+                    round(open_ - 0.4, 2),
+                    round(close, 2),
+                    1000 + index * 100,
+                    extended_hours,
+                )
+            )
+        return ProviderResult(
+            provider=self.name,
+            capability=ProviderCapability.CANDLES,
+            data=candles,
+            timestamp=candles[-1].timestamp,
+            freshness=Freshness.HISTORICAL_ONLY,
+            latency_ms=1,
+            cost_tier=CostTier.FREE_UNOFFICIAL if self.is_fallback else CostTier.PREMIUM_LOCAL,
+            cached=False,
+            confidence_impact=-8 if self.is_fallback else 0,
+            reliability_score=65 if self.is_fallback else 90,
+            is_fallback=self.is_fallback,
+        )
+
+
+def _policy_router(
+    *,
+    symbols: tuple[str, ...] = ("DRAM",),
+    fallback_available: bool = True,
+) -> tuple[DataRouter, _PolicyQuoteProvider, _PolicyNewsProvider, _PolicyCandleProvider, _PolicyCandleProvider]:
+    quote = _PolicyQuoteProvider()
+    news = _PolicyNewsProvider()
+    primary = _PolicyCandleProvider("ibkr", available=True)
+    fallback = _PolicyCandleProvider(
+        "yahoo_fallback",
+        available=fallback_available,
+        is_fallback=True,
+    )
+    router = DataRouter(
+        quote_providers=(quote,),
+        news_providers=(news,),
+        portfolio_provider=_PolicyPortfolioProvider(symbols),
+        candle_providers=(primary, fallback),
+        metrics=RouterMetrics(enabled=True),
+    )
+    return router, quote, news, primary, fallback
+
+
+class DailyAttentionCandlePolicyTests(unittest.TestCase):
+    def test_daily_attention_uses_fast_fallback_candles_only(self) -> None:
+        router, quote, news, primary, fallback = _policy_router()
+        original_providers = router.candle_providers
+
+        result = analyze_daily_attention(
+            "What deserves my attention today?",
+            router,
+            now=datetime.fromisoformat("2026-06-23T14:00:00+00:00"),
+        )
+
+        self.assertIs(router.candle_providers, original_providers)
+        self.assertTrue(result.available)
+        self.assertEqual(quote.calls, ["DRAM"])
+        self.assertEqual(news.calls, ["DRAM"])
+        self.assertEqual(primary.calls, [])
+        self.assertGreater(len(fallback.calls), 0)
+        analysis = result.portfolio_result.assessments[0].analysis
+        self.assertEqual(analysis.data_status.candles.provider, "yahoo_fallback")
+        self.assertTrue(analysis.data_status.candles.is_fallback)
+        self.assertIn("Candles are from a fallback provider.", analysis.data_status.limitations)
+        candle_provenance = tuple(
+            item
+            for item in analysis.provenance
+            if item.capability is ProviderCapability.CANDLES
+        )
+        self.assertEqual(candle_provenance[0].provider, "yahoo_fallback")
+        self.assertEqual(candle_provenance[0].fallback_chain, ("yahoo_fallback",))
+        self.assertIn("Candles are from a fallback provider.", format_daily_attention(result))
+
+    def test_daily_attention_fails_closed_when_fast_fallback_candles_are_unavailable(self) -> None:
+        router, _quote, _news, primary, fallback = _policy_router(
+            fallback_available=False,
+        )
+
+        result = analyze_daily_attention(
+            "What deserves my attention today?",
+            router,
+            now=datetime.fromisoformat("2026-06-23T14:00:00+00:00"),
+        )
+
+        self.assertEqual(primary.calls, [])
+        self.assertGreater(len(fallback.calls), 0)
+        self.assertTrue(result.available)
+        self.assertEqual(len(result.items), 1)
+        self.assertIs(result.items[0].attention_lane, AttentionLane.DATA_LIMITED)
+        analysis = result.portfolio_result.assessments[0].analysis
+        self.assertFalse(analysis.data_status.candles.available)
+        self.assertIn("Volume confirmation is incomplete.", analysis.data_status.limitations)
+
+    def test_normal_symbol_analysis_keeps_configured_candle_provider_order(self) -> None:
+        router, _quote, _news, primary, fallback = _policy_router()
+
+        analyze_with_router(
+            AnalysisRequest("DRAM", AnalysisMode.DEEP),
+            router,
+        )
+
+        self.assertGreater(len(primary.calls), 0)
+        self.assertEqual(fallback.calls, [])
+
+    def test_direct_mv_tic_questions_keep_configured_candle_provider_order(self) -> None:
+        router, _quote, _news, primary, fallback = _policy_router()
+
+        with patch(
+            "ai_market_workstation.interaction.analyze_with_configured_providers",
+            side_effect=lambda request, config_path="config/providers.yaml": analyze_with_router(
+                request,
+                router,
+            ),
+        ):
+            result = run_interaction(
+                "Does DRAM have a valid breakout?",
+                providers="configured",
+            )
+
+        self.assertIn("DRAM", result.output)
+        self.assertGreater(len(primary.calls), 0)
+        self.assertEqual(fallback.calls, [])
+
+    def test_symbol_comparisons_keep_configured_candle_provider_order(self) -> None:
+        router, _quote, _news, primary, fallback = _policy_router(
+            symbols=("DRAM", "MNTS"),
+        )
+
+        with patch(
+            "ai_market_workstation.interaction.analyze_with_configured_providers",
+            side_effect=lambda request, config_path="config/providers.yaml": analyze_with_router(
+                request,
+                router,
+            ),
+        ):
+            result = run_interaction(
+                "Compare DRAM and MNTS",
+                providers="configured",
+            )
+
+        self.assertIn("Compared symbols", result.output)
+        self.assertGreater(len(primary.calls), 0)
+        self.assertEqual(fallback.calls, [])
 
 
 class DailyAttentionScopeTests(unittest.TestCase):

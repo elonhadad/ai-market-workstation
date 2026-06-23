@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import Enum
@@ -93,6 +93,38 @@ class DailyAttentionResult:
 
 class DailyAttentionScopeError(ValueError):
     """Raised when the explicitly bounded local scope cannot be resolved safely."""
+
+
+@contextmanager
+def _daily_attention_candle_provider_policy(router):
+    """Use fast fallback/free historical candles only inside Daily Attention."""
+
+    providers = getattr(router, "candle_providers", None)
+    if not providers:
+        yield router
+        return
+
+    fast_providers = [
+        provider
+        for provider in providers
+        if _is_daily_attention_fast_candle_provider(provider)
+    ]
+    if not fast_providers:
+        yield router
+        return
+
+    original_providers = providers
+    router.candle_providers = fast_providers
+    try:
+        yield router
+    finally:
+        router.candle_providers = original_providers
+
+
+def _is_daily_attention_fast_candle_provider(provider) -> bool:
+    name = getattr(provider, "name", provider.__class__.__name__)
+    normalized = str(name).lower()
+    return "yahoo" in normalized or "fallback" in normalized
 
 
 def load_daily_attention_config(
@@ -191,13 +223,14 @@ def analyze_daily_attention(
     action_cache = getattr(router, "action_cache", None)
     context = action_cache() if callable(action_cache) else nullcontext(router)
     with context:
-        return _analyze_daily_attention(
-            question,
-            router,
-            symbols_config_path=symbols_config_path,
-            degraded=degraded,
-            now=now,
-        )
+        with _daily_attention_candle_provider_policy(router):
+            return _analyze_daily_attention(
+                question,
+                router,
+                symbols_config_path=symbols_config_path,
+                degraded=degraded,
+                now=now,
+            )
 
 
 def _analyze_daily_attention(
