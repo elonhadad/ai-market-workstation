@@ -16,6 +16,7 @@ from ai_market_workstation.safety import assert_safe_response
 class ConciseResponseKind(str, Enum):
     PI1 = "pi1"
     SESSION = "session"
+    DAILY_ATTENTION = "daily_attention"
     PI2 = "pi2"
     PI3_TREND = "pi3_trend"
     PI3_WEEKLY_SUMMARY = "pi3_weekly_summary"
@@ -51,6 +52,12 @@ _POLICIES = {
         confidence_sections=("Confidence",),
         limitation_sections=("Data quality and limitations",),
         advisory_sections=("Advisory note",),
+    ),
+    ConciseResponseKind.DAILY_ATTENTION: _ResponsePolicy(
+        answer_sections=("Answer",),
+        confidence_sections=("Confidence",),
+        limitation_sections=("Limitations",),
+        advisory_sections=("Advisory",),
     ),
     ConciseResponseKind.PI2: _ResponsePolicy(
         answer_sections=("Portfolio health direction", "Comparison summary"),

@@ -51,6 +51,11 @@ class CliQuestionRoutingTests(unittest.TestCase):
                 "analyze_portfolio_with_router",
                 "Premarket",
             ),
+            (
+                "What deserves my attention today?",
+                "daily_attention.analyze_daily_attention",
+                "Portfolio Attention",
+            ),
         )
 
         with tempfile.TemporaryDirectory() as tmpdir:

@@ -51,6 +51,7 @@ class McpQuestionRoutingTests(unittest.TestCase):
             ("What invalidates DRAM?", "invalidation"),
             ("Compare RGTI QBTS IONQ", "MV-TIC structural evidence"),
             ("How does premarket look today?", "Premarket"),
+            ("What deserves my attention today?", "Portfolio Attention"),
         )
 
         with tempfile.TemporaryDirectory() as tmpdir:

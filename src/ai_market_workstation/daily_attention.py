@@ -1,0 +1,818 @@
+"""Lean current-state Daily Attention orchestration over existing engines."""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+from datetime import datetime
+from enum import Enum
+from pathlib import Path
+
+from ai_market_workstation.analysis import analyze_with_router
+from ai_market_workstation.market_session import MarketSession, current_market_session
+from ai_market_workstation.models import (
+    AnalysisMode,
+    AnalysisRequest,
+    AnalysisResult,
+    PortfolioAnalysisRequest,
+    PortfolioAnalysisResult,
+    PortfolioQuestionKind,
+)
+from ai_market_workstation.portfolio import analyze_portfolio_with_router
+from ai_market_workstation.safety import (
+    assert_safe_response,
+    validate_trade_intel_text,
+)
+from ai_market_workstation.session_validation import (
+    latest_session_timestamp,
+    validate_session_data,
+)
+from ai_market_workstation.trade_intel import (
+    SetupStatus,
+    TradeIntelResult,
+    analyze_trade_intel_from_analysis,
+)
+
+DAILY_ATTENTION_MAX_SYMBOLS = 15
+_SYMBOL_RE = re.compile(r"^[A-Za-z][A-Za-z0-9.]{0,5}$")
+_WATCHLIST_NAME_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+
+
+class AttentionLane(str, Enum):
+    PORTFOLIO_ATTENTION = "Portfolio Attention"
+    NEAR_CONFIRMATION = "Near Confirmation"
+    FAILED_SETUP = "Failed Setup"
+    DEVELOPING_SETUP = "Developing Setup"
+    DATA_LIMITED = "Data Limited"
+
+
+@dataclass(frozen=True)
+class DailyAttentionItem:
+    symbol: str
+    source: tuple[str, ...]
+    attention_lane: AttentionLane
+    evidence: tuple[str, ...]
+    confidence: str
+    limitations: tuple[str, ...] = field(default_factory=tuple)
+
+
+@dataclass(frozen=True)
+class LocalWatchlist:
+    name: str
+    symbols: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class DailyAttentionScopeSymbol:
+    symbol: str
+    sources: tuple[str, ...]
+
+    @property
+    def held(self) -> bool:
+        return "portfolio" in self.sources
+
+
+@dataclass(frozen=True)
+class DailyAttentionScope:
+    symbols: tuple[DailyAttentionScopeSymbol, ...]
+    enabled_watchlists: tuple[str, ...]
+    max_symbols: int = DAILY_ATTENTION_MAX_SYMBOLS
+
+
+@dataclass(frozen=True)
+class DailyAttentionResult:
+    question: str
+    available: bool
+    scope: DailyAttentionScope | None
+    items: tuple[DailyAttentionItem, ...]
+    portfolio_result: PortfolioAnalysisResult | None
+    limitations: tuple[str, ...] = field(default_factory=tuple)
+    advisory_note: str = "Research context, not an instruction to trade."
+
+
+class DailyAttentionScopeError(ValueError):
+    """Raised when the explicitly bounded local scope cannot be resolved safely."""
+
+
+def load_daily_attention_config(
+    path: str | Path = "config/symbols.yaml",
+) -> tuple[LocalWatchlist, ...]:
+    """Load only the explicit local Daily Attention watchlist section."""
+
+    config_path = Path(path)
+    if not config_path.exists():
+        return ()
+
+    lines = _yaml_lines(config_path.read_text())
+    root_index = next(
+        (
+            index
+            for index, (_indent, content) in enumerate(lines)
+            if content == "daily_attention:"
+        ),
+        None,
+    )
+    if root_index is None:
+        return ()
+
+    root_indent = lines[root_index][0]
+    end_index = _section_end(lines, root_index + 1, root_indent)
+    section = lines[root_index + 1 : end_index]
+    return _parse_enabled_watchlist_definitions(section)
+
+
+def resolve_daily_attention_scope(
+    holdings: tuple[str, ...],
+    enabled_watchlists: tuple[LocalWatchlist, ...],
+    *,
+    max_symbols: int = DAILY_ATTENTION_MAX_SYMBOLS,
+) -> DailyAttentionScope:
+    """Resolve holdings plus explicitly enabled lists without silent truncation."""
+
+    if max_symbols != DAILY_ATTENTION_MAX_SYMBOLS:
+        raise DailyAttentionScopeError(
+            f"Daily Attention v1 uses a fixed cap of {DAILY_ATTENTION_MAX_SYMBOLS} symbols."
+        )
+
+    ordered: list[str] = []
+    sources: dict[str, list[str]] = {}
+
+    for symbol in holdings:
+        normalized = _normalize_symbol(symbol)
+        if normalized not in sources:
+            ordered.append(normalized)
+            sources[normalized] = []
+        if "portfolio" not in sources[normalized]:
+            sources[normalized].append("portfolio")
+
+    enabled_names: list[str] = []
+    for watchlist in enabled_watchlists:
+        name = _normalize_watchlist_name(watchlist.name)
+        if name not in enabled_names:
+            enabled_names.append(name)
+        source = f"watchlist:{name}"
+        for symbol in watchlist.symbols:
+            normalized = _normalize_symbol(symbol)
+            if normalized not in sources:
+                ordered.append(normalized)
+                sources[normalized] = []
+            if source not in sources[normalized]:
+                sources[normalized].append(source)
+
+    if len(ordered) > max_symbols:
+        raise DailyAttentionScopeError(
+            f"Daily Attention scope contains {len(ordered)} unique symbols, "
+            f"exceeding the v1 hard cap of {max_symbols}. "
+            "Reduce the explicitly enabled local watchlists; no symbols were truncated."
+        )
+
+    return DailyAttentionScope(
+        symbols=tuple(
+            DailyAttentionScopeSymbol(
+                symbol=symbol,
+                sources=tuple(sources[symbol]),
+            )
+            for symbol in ordered
+        ),
+        enabled_watchlists=tuple(enabled_names),
+        max_symbols=max_symbols,
+    )
+
+
+def analyze_daily_attention(
+    question: str,
+    router,
+    *,
+    symbols_config_path: str | Path = "config/symbols.yaml",
+    degraded: bool = False,
+    now: datetime | None = None,
+) -> DailyAttentionResult:
+    """Run PI-1 once, reuse held analyses, and analyze enabled non-held symbols."""
+
+    clean_question = " ".join(question.split())
+    try:
+        enabled_watchlists = load_daily_attention_config(symbols_config_path)
+    except DailyAttentionScopeError as exc:
+        return _unavailable_result(clean_question, str(exc))
+
+    portfolio_result = analyze_portfolio_with_router(
+        PortfolioAnalysisRequest(
+            question=clean_question,
+            kind=PortfolioQuestionKind.ATTENTION,
+            mode=AnalysisMode.DEEP,
+            degraded=degraded,
+        ),
+        router,
+        now=now,
+    )
+    if not portfolio_result.positions_available:
+        return _unavailable_result(
+            clean_question,
+            "Current portfolio holdings are unavailable, so the required "
+            "portfolio-first Daily Attention scope cannot be resolved.",
+            portfolio_result=portfolio_result,
+            limitations=portfolio_result.limitations,
+        )
+
+    try:
+        scope = resolve_daily_attention_scope(
+            tuple(assessment.symbol for assessment in portfolio_result.assessments),
+            enabled_watchlists,
+        )
+    except DailyAttentionScopeError as exc:
+        return _unavailable_result(
+            clean_question,
+            str(exc),
+            portfolio_result=portfolio_result,
+            limitations=portfolio_result.limitations,
+        )
+
+    assessments = {
+        assessment.symbol.strip().upper(): assessment
+        for assessment in portfolio_result.assessments
+    }
+    analyses: dict[str, AnalysisResult] = {}
+    for symbol, assessment in assessments.items():
+        if assessment.analysis is not None:
+            analyses[symbol] = assessment.analysis
+
+    for scoped_symbol in scope.symbols:
+        if scoped_symbol.symbol in analyses:
+            continue
+        if scoped_symbol.held:
+            continue
+        analyses[scoped_symbol.symbol] = analyze_with_router(
+            AnalysisRequest(
+                symbol=scoped_symbol.symbol,
+                mode=AnalysisMode.DEEP,
+                degraded=degraded,
+            ),
+            router,
+        )
+
+    trade_intel = {
+        symbol: analyze_trade_intel_from_analysis(analysis, clean_question)
+        for symbol, analysis in analyses.items()
+    }
+    items = _build_attention_items(
+        scope,
+        portfolio_result,
+        analyses,
+        trade_intel,
+        now=now,
+    )
+    limitations = _dedupe(
+        portfolio_result.limitations
+        + _scope_coverage_limitations(scope, analyses)
+    )
+    return DailyAttentionResult(
+        question=clean_question,
+        available=True,
+        scope=scope,
+        items=items,
+        portfolio_result=portfolio_result,
+        limitations=limitations,
+    )
+
+
+def format_daily_attention(result: DailyAttentionResult) -> str:
+    """Render one compact current-state report from existing engine outputs."""
+
+    sections = {
+        "Answer": _answer(result),
+        AttentionLane.PORTFOLIO_ATTENTION.value: _format_lane(
+            result, AttentionLane.PORTFOLIO_ATTENTION
+        ),
+        AttentionLane.NEAR_CONFIRMATION.value: _format_lane(
+            result, AttentionLane.NEAR_CONFIRMATION
+        ),
+        AttentionLane.FAILED_SETUP.value: _format_lane(
+            result, AttentionLane.FAILED_SETUP
+        ),
+        AttentionLane.DEVELOPING_SETUP.value: _format_lane(
+            result, AttentionLane.DEVELOPING_SETUP
+        ),
+        AttentionLane.DATA_LIMITED.value: _format_lane(
+            result, AttentionLane.DATA_LIMITED
+        ),
+        "Confidence": _format_confidence(result),
+        "Limitations": _format_limitations(result),
+        "Advisory": result.advisory_note,
+    }
+    rendered = "\n\n".join(
+        f"{title}\n{body}"
+        for title, body in sections.items()
+    )
+    assert_safe_response(sections)
+    validate_trade_intel_text(rendered)
+    return rendered
+
+
+def _build_attention_items(
+    scope: DailyAttentionScope,
+    portfolio_result: PortfolioAnalysisResult,
+    analyses: dict[str, AnalysisResult],
+    trade_intel: dict[str, TradeIntelResult],
+    *,
+    now: datetime | None,
+) -> tuple[DailyAttentionItem, ...]:
+    items: list[DailyAttentionItem] = []
+    portfolio_attention_symbol = (
+        portfolio_result.attention_first.symbol
+        if portfolio_result.attention_first is not None
+        else None
+    )
+
+    for scoped_symbol in scope.symbols:
+        symbol = scoped_symbol.symbol
+        analysis = analyses.get(symbol)
+        trade = trade_intel.get(symbol)
+        if analysis is None or trade is None:
+            items.append(
+                DailyAttentionItem(
+                    symbol=symbol,
+                    source=scoped_symbol.sources,
+                    attention_lane=AttentionLane.DATA_LIMITED,
+                    evidence=("Existing symbol analysis is unavailable.",),
+                    confidence="Confidence unavailable.",
+                    limitations=(
+                        "Daily Attention could not assemble an existing analysis and MV-TIC result.",
+                    ),
+                )
+            )
+            continue
+
+        session_limitations = _current_session_limitations(analysis, now=now)
+        limitations = _dedupe(trade.limitations + session_limitations)
+        confidence = _confidence_summary(trade)
+        if (
+            trade.setup.status is SetupStatus.UNAVAILABLE
+            or trade.confidence.band == "Low confidence"
+        ):
+            items.append(
+                DailyAttentionItem(
+                    symbol=symbol,
+                    source=scoped_symbol.sources,
+                    attention_lane=AttentionLane.DATA_LIMITED,
+                    evidence=_setup_evidence(trade),
+                    confidence=confidence,
+                    limitations=limitations,
+                )
+            )
+            continue
+
+        if symbol == portfolio_attention_symbol:
+            ranking = portfolio_result.attention_first
+            ranking_evidence = ranking.evidence if ranking is not None else ()
+            ranking_limitations = ranking.limitations if ranking is not None else ()
+            if portfolio_result.confidence.band == "Low confidence":
+                items.append(
+                    DailyAttentionItem(
+                        symbol=symbol,
+                        source=scoped_symbol.sources,
+                        attention_lane=AttentionLane.DATA_LIMITED,
+                        evidence=_dedupe(
+                            ranking_evidence[:3]
+                            + (
+                                "PI-1 identified this as attention-first, but portfolio confidence is low.",
+                                _setup_status_evidence(trade),
+                            )
+                        ),
+                        confidence=confidence,
+                        limitations=_dedupe(
+                            limitations
+                            + ranking_limitations
+                            + (
+                                "PI-1 portfolio confidence is low; the attention-first ranking is data-limited.",
+                            )
+                        ),
+                    )
+                )
+            else:
+                items.append(
+                    DailyAttentionItem(
+                        symbol=symbol,
+                        source=scoped_symbol.sources,
+                        attention_lane=AttentionLane.PORTFOLIO_ATTENTION,
+                        evidence=_dedupe(
+                            ranking_evidence[:3]
+                            + (
+                                _setup_status_evidence(trade),
+                            )
+                        ),
+                        confidence=confidence,
+                        limitations=_dedupe(limitations + ranking_limitations),
+                    )
+                )
+
+        setup_lane = _setup_lane(trade.setup.status)
+        if setup_lane is not None:
+            items.append(
+                DailyAttentionItem(
+                    symbol=symbol,
+                    source=scoped_symbol.sources,
+                    attention_lane=setup_lane,
+                    evidence=_setup_evidence(trade),
+                    confidence=confidence,
+                    limitations=limitations,
+                )
+            )
+
+    return tuple(items)
+
+
+def _setup_lane(status: SetupStatus) -> AttentionLane | None:
+    if status is SetupStatus.PENDING_CONFIRMATION:
+        return AttentionLane.NEAR_CONFIRMATION
+    if status is SetupStatus.FAILED:
+        return AttentionLane.FAILED_SETUP
+    if status is SetupStatus.DEVELOPING:
+        return AttentionLane.DEVELOPING_SETUP
+    return None
+
+
+def _setup_evidence(trade: TradeIntelResult) -> tuple[str, ...]:
+    evidence = [_setup_status_evidence(trade)]
+    evidence.extend(trade.setup.evidence[:3])
+    if trade.setup.status in {
+        SetupStatus.PENDING_CONFIRMATION,
+        SetupStatus.FAILED,
+        SetupStatus.DEVELOPING,
+    }:
+        evidence.extend(trade.confirmation_needed[:2])
+    return _dedupe(tuple(evidence))
+
+
+def _setup_status_evidence(trade: TradeIntelResult) -> str:
+    return (
+        f"MV-TIC setup: {trade.setup.kind.value}; status "
+        f"{trade.setup.status.value}; direction {trade.setup.direction.value}."
+    )
+
+
+def _confidence_summary(trade: TradeIntelResult) -> str:
+    parts = [
+        f"MV-TIC {trade.confidence.final_score}% - {trade.confidence.band}.",
+        f"Base analysis confidence {trade.confidence.base_score}%.",
+    ]
+    if trade.analysis_confidence_caps:
+        parts.append(
+            "Analysis caps: " + ", ".join(trade.analysis_confidence_caps) + "."
+        )
+    if trade.confidence.caps_applied:
+        parts.append(
+            "MV-TIC caps: "
+            + "; ".join(
+                f"{cap.maximum_score}% maximum because {_lower_sentence(cap.reason)}"
+                for cap in trade.confidence.caps_applied
+            )
+            + "."
+        )
+    return " ".join(parts)
+
+
+def _current_session_limitations(
+    analysis: AnalysisResult,
+    *,
+    now: datetime | None,
+) -> tuple[str, ...]:
+    current = current_market_session(now)
+    if current.session is MarketSession.PREMARKET:
+        requested = PortfolioQuestionKind.PREMARKET
+        timestamp = (
+            analysis.extended_hours.premarket_price_timestamp
+            if analysis.extended_hours is not None
+            else None
+        )
+    elif current.session is MarketSession.AFTER_HOURS:
+        requested = PortfolioQuestionKind.AFTER_HOURS
+        candles = (
+            analysis.data_status.candles.data
+            if analysis.data_status.candles is not None
+            else None
+        )
+        timestamp = latest_session_timestamp(candles, requested)
+    else:
+        return ()
+
+    validation = validate_session_data(timestamp, requested, now=now)
+    if validation.usable:
+        return ()
+    return (validation.reason,)
+
+
+def _scope_coverage_limitations(
+    scope: DailyAttentionScope,
+    analyses: dict[str, AnalysisResult],
+) -> tuple[str, ...]:
+    missing = tuple(
+        scoped.symbol
+        for scoped in scope.symbols
+        if scoped.symbol not in analyses
+    )
+    if not missing:
+        return ()
+    return (
+        "Daily Attention analysis is unavailable for scoped symbols: "
+        + ", ".join(missing)
+        + ".",
+    )
+
+
+def _answer(result: DailyAttentionResult) -> str:
+    if not result.available:
+        reason = result.limitations[0] if result.limitations else (
+            "required portfolio-first scope is unavailable."
+        )
+        return f"Daily Attention is unavailable: {_sentence(reason)}"
+
+    unique_symbols = tuple(dict.fromkeys(item.symbol for item in result.items))
+    data_limited_symbols = tuple(
+        dict.fromkeys(
+            item.symbol
+            for item in result.items
+            if item.attention_lane is AttentionLane.DATA_LIMITED
+        )
+    )
+    scoped_count = len(result.scope.symbols) if result.scope is not None else 0
+    if scoped_count and len(data_limited_symbols) == scoped_count:
+        return (
+            f"All {scoped_count} scoped symbols are data-limited; no reliable "
+            "current Daily Attention conclusion is supported."
+        )
+
+    portfolio_items = _items_for_lane(result, AttentionLane.PORTFOLIO_ATTENTION)
+    setup_items = tuple(
+        item
+        for item in result.items
+        if item.attention_lane in {
+            AttentionLane.NEAR_CONFIRMATION,
+            AttentionLane.FAILED_SETUP,
+            AttentionLane.DEVELOPING_SETUP,
+        }
+    )
+    if portfolio_items:
+        lead = (
+            f"{portfolio_items[0].symbol} is the existing PI-1 "
+            "portfolio attention-first holding."
+        )
+        if setup_items:
+            lead += (
+                f" {len(tuple(dict.fromkeys(item.symbol for item in setup_items)))} "
+                "scoped symbol(s) also qualify for a supported MV-TIC attention lane."
+            )
+        return lead
+    if setup_items:
+        return (
+            f"{len(tuple(dict.fromkeys(item.symbol for item in setup_items)))} "
+            "scoped symbol(s) qualify for a supported MV-TIC attention lane; "
+            "no reliable PI-1 portfolio attention item is available."
+        )
+    if data_limited_symbols:
+        return (
+            f"{len(data_limited_symbols)} of {scoped_count} scoped symbol(s) are data-limited; "
+            "no reliable portfolio-attention or setup conclusion is supported."
+        )
+    if unique_symbols:
+        return (
+            "No scoped symbol qualifies for Portfolio Attention, Near Confirmation, "
+            "Failed Setup, Developing Setup, or Data Limited."
+        )
+    return (
+        "No current portfolio holding or explicitly enabled local watchlist symbol "
+        "qualifies for a supported Phase A attention lane."
+    )
+
+
+def _format_lane(
+    result: DailyAttentionResult,
+    lane: AttentionLane,
+) -> str:
+    items = _items_for_lane(result, lane)
+    if not items:
+        return "None."
+    return "\n".join(_format_item(item) for item in items)
+
+
+def _items_for_lane(
+    result: DailyAttentionResult,
+    lane: AttentionLane,
+) -> tuple[DailyAttentionItem, ...]:
+    return tuple(
+        item for item in result.items if item.attention_lane is lane
+    )
+
+
+def _format_item(item: DailyAttentionItem) -> str:
+    evidence = " ".join(_sentence(value) for value in item.evidence)
+    source = ", ".join(item.source)
+    return (
+        f"- {item.symbol} [{source}]: {evidence} "
+        f"Confidence: {item.confidence}"
+    )
+
+
+def _format_confidence(result: DailyAttentionResult) -> str:
+    lines: list[str] = []
+    portfolio = result.portfolio_result
+    if portfolio is not None:
+        confidence = portfolio.confidence
+        text = f"PI-1 portfolio confidence: {confidence.final_score}% - {confidence.band}."
+        if confidence.caps_applied:
+            text += " Caps: " + ", ".join(confidence.caps_applied) + "."
+        lines.append(text)
+
+    seen: set[str] = set()
+    for item in result.items:
+        if item.symbol in seen:
+            continue
+        seen.add(item.symbol)
+        lines.append(f"{item.symbol}: {item.confidence}")
+    return "\n".join(lines) if lines else "Confidence is unavailable."
+
+
+def _format_limitations(result: DailyAttentionResult) -> str:
+    lines = list(result.limitations)
+    global_limitations = set(result.limitations)
+    for item in result.items:
+        lines.extend(
+            f"{item.symbol}: {limitation}"
+            for limitation in item.limitations
+            if limitation not in global_limitations
+        )
+    deduped = _dedupe(tuple(lines))
+    return (
+        "\n".join(f"- {_sentence(limitation)}" for limitation in deduped)
+        if deduped
+        else "No additional Daily Attention limitations were reported."
+    )
+
+
+def _unavailable_result(
+    question: str,
+    reason: str,
+    *,
+    portfolio_result: PortfolioAnalysisResult | None = None,
+    limitations: tuple[str, ...] = (),
+) -> DailyAttentionResult:
+    return DailyAttentionResult(
+        question=question,
+        available=False,
+        scope=None,
+        items=(),
+        portfolio_result=portfolio_result,
+        limitations=_dedupe((reason,) + limitations),
+    )
+
+
+def _parse_enabled_watchlist_definitions(
+    section: tuple[tuple[int, str], ...],
+) -> tuple[LocalWatchlist, ...]:
+    index = next(
+        (
+            position
+            for position, (_indent, content) in enumerate(section)
+            if content.startswith("enabled_watchlists:")
+        ),
+        None,
+    )
+    if index is None:
+        return ()
+
+    watchlists_indent, content = section[index]
+    inline = content.split(":", 1)[1].strip()
+    if inline == "{}":
+        return ()
+    if inline:
+        raise DailyAttentionScopeError(
+            "daily_attention.enabled_watchlists must be a YAML mapping."
+        )
+
+    definitions: list[LocalWatchlist] = []
+    children = section[index + 1 :]
+    position = 0
+    while position < len(children):
+        indent, child = children[position]
+        if indent <= watchlists_indent:
+            break
+        if not child.endswith(":") or child.startswith("- "):
+            raise DailyAttentionScopeError(
+                "daily_attention.enabled_watchlists contains an invalid watchlist definition."
+            )
+
+        name = _normalize_watchlist_name(_yaml_scalar(child[:-1]))
+        name_indent = indent
+        position += 1
+        block: list[tuple[int, str]] = []
+        while position < len(children) and children[position][0] > name_indent:
+            block.append(children[position])
+            position += 1
+        definitions.append(
+            LocalWatchlist(
+                name=name,
+                symbols=_parse_watchlist_symbols(tuple(block), name),
+            )
+        )
+    return tuple(definitions)
+
+
+def _parse_watchlist_symbols(
+    block: tuple[tuple[int, str], ...],
+    name: str,
+) -> tuple[str, ...]:
+    index = next(
+        (
+            position
+            for position, (_indent, content) in enumerate(block)
+            if content.startswith("symbols:")
+        ),
+        None,
+    )
+    if index is None:
+        raise DailyAttentionScopeError(
+            f"Daily Attention watchlist {name} is missing a symbols list."
+        )
+
+    indent, content = block[index]
+    inline = content.split(":", 1)[1].strip()
+    if inline == "[]":
+        return ()
+    if inline:
+        raise DailyAttentionScopeError(
+            f"Daily Attention watchlist {name} symbols must be a YAML list."
+        )
+
+    symbols: list[str] = []
+    for child_indent, child in block[index + 1 :]:
+        if child_indent <= indent:
+            break
+        if not child.startswith("- "):
+            raise DailyAttentionScopeError(
+                f"Daily Attention watchlist {name} contains an invalid symbol entry."
+            )
+        symbol = _normalize_symbol(_yaml_scalar(child[2:]))
+        if symbol not in symbols:
+            symbols.append(symbol)
+    return tuple(symbols)
+
+
+def _yaml_lines(text: str) -> tuple[tuple[int, str], ...]:
+    lines: list[tuple[int, str]] = []
+    for raw_line in text.splitlines():
+        content = raw_line.strip()
+        if not content or content.startswith("#"):
+            continue
+        indent = len(raw_line) - len(raw_line.lstrip(" "))
+        lines.append((indent, content))
+    return tuple(lines)
+
+
+def _section_end(
+    lines: tuple[tuple[int, str], ...],
+    start: int,
+    parent_indent: int,
+) -> int:
+    for index in range(start, len(lines)):
+        if lines[index][0] <= parent_indent:
+            return index
+    return len(lines)
+
+
+def _yaml_scalar(value: str) -> str:
+    return value.strip().strip("\"'")
+
+
+def _normalize_watchlist_name(name: str) -> str:
+    clean = name.strip()
+    if not _WATCHLIST_NAME_RE.fullmatch(clean):
+        raise DailyAttentionScopeError(
+            f"Invalid Daily Attention watchlist name: {name!r}."
+        )
+    return clean
+
+
+def _normalize_symbol(symbol: str) -> str:
+    clean = symbol.strip().upper()
+    if not _SYMBOL_RE.fullmatch(clean):
+        raise DailyAttentionScopeError(
+            f"Invalid Daily Attention symbol: {symbol!r}."
+        )
+    return clean
+
+
+def _dedupe(values: tuple[str, ...]) -> tuple[str, ...]:
+    return tuple(dict.fromkeys(value for value in values if value))
+
+
+def _sentence(value: str) -> str:
+    clean = value.strip()
+    if not clean:
+        return clean
+    return clean if clean.endswith((".", "!", "?")) else clean + "."
+
+
+def _lower_sentence(value: str) -> str:
+    clean = value.strip().rstrip(".")
+    if not clean:
+        return clean
+    return clean[0].lower() + clean[1:]

@@ -139,3 +139,6 @@ correlation_clusters:
 watchlist_behavior:
   analyze_non_held_symbols_without_portfolio_context: true
   default_non_held_frame: watchlist_review
+
+daily_attention:
+  enabled_watchlists: {}

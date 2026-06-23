@@ -18,6 +18,7 @@ class QuestionCategory(str, Enum):
     MULTI_SYMBOL_COMPARISON = "multi_symbol_comparison"
     RAW_POSITIONS = "raw_positions"
     PORTFOLIO_CURRENT_STATE = "portfolio_current_state"
+    DAILY_ATTENTION = "daily_attention"
     PI2_CHANGE_HISTORY = "pi2_change_history"
     PI3_TREND = "pi3_trend"
     PI3_WEEKLY_SUMMARY = "pi3_weekly_summary"
@@ -34,6 +35,7 @@ class RoutingOwner(str, Enum):
     SYMBOL_COMPARISON = "symbol_comparison"
     POSITIONS = "positions"
     PI1 = "pi1"
+    DAILY_ATTENTION = "daily_attention"
     PI2 = "pi2"
     PI3 = "pi3"
     SESSION = "session"
@@ -48,6 +50,7 @@ class RoutingDestination(str, Enum):
     SYMBOL_COMPARISON = "symbol_comparison"
     RAW_POSITIONS = "raw_positions"
     PI1_CURRENT_STATE = "pi1_current_state"
+    DAILY_ATTENTION = "daily_attention"
     PI2_CHANGE_HISTORY = "pi2_change_history"
     PI3_TREND = "pi3_trend"
     PI3_WEEKLY_SUMMARY = "pi3_weekly_summary"
@@ -124,6 +127,12 @@ ROUTING_CONTRACTS = (
         RoutingOwner.PI1,
         RoutingDestination.PI1_CURRENT_STATE,
         "Current portfolio risk, strength, weakness, or ranking context.",
+    ),
+    RoutingContract(
+        QuestionCategory.DAILY_ATTENTION,
+        RoutingOwner.DAILY_ATTENTION,
+        RoutingDestination.DAILY_ATTENTION,
+        "Current bounded attention across holdings and explicitly enabled local watchlists.",
     ),
     RoutingContract(
         QuestionCategory.PI2_CHANGE_HISTORY,
@@ -281,6 +290,8 @@ _PI3_REVIEW_HINTS = (
     "review priority",
     "review priorities",
     "review queue",
+)
+_DAILY_ATTENTION_HINTS = (
     "deserves my attention today",
     "deserves attention today",
     "needs my attention today",
@@ -414,6 +425,10 @@ def resolve_routing_contract(
     review_requested = _contains_any(normalized_query, _PI3_REVIEW_HINTS)
     health_requested = _contains_any(normalized_query, _PI3_HEALTH_HINTS)
     recurring_requested = _contains_any(normalized_query, _PI3_RECURRING_HINTS)
+    daily_attention_requested = _contains_any(
+        normalized_query,
+        _DAILY_ATTENTION_HINTS,
+    )
 
     if comparison_requested:
         if symbol_count < 2:
@@ -445,6 +460,21 @@ def resolve_routing_contract(
             normalized_query,
             normalized_symbols,
             "Explicit session language has session-workflow ownership.",
+        )
+
+    if daily_attention_requested:
+        if symbol_count:
+            return _resolution(
+                QuestionCategory.UNKNOWN,
+                normalized_query,
+                normalized_symbols,
+                "Daily Attention uses the bounded portfolio and enabled-watchlist scope, not explicit symbols.",
+            )
+        return _resolution(
+            QuestionCategory.DAILY_ATTENTION,
+            normalized_query,
+            normalized_symbols,
+            "Explicit current Daily Attention language has bounded orchestration ownership.",
         )
 
     pi3_specific_matches = tuple(

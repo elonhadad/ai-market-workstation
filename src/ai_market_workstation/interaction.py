@@ -17,6 +17,11 @@ from ai_market_workstation.concise_response import (
     ConciseResponseKind,
     format_concise_response,
 )
+from ai_market_workstation.daily_attention import (
+    DailyAttentionResult,
+    analyze_daily_attention,
+    format_daily_attention,
+)
 from ai_market_workstation.market_session import format_israel_time
 from ai_market_workstation.models import (
     AnalysisMode,
@@ -67,6 +72,7 @@ class InteractionIntent(str, Enum):
     SYMBOL_COMPARISON = "symbol_comparison"
     POSITIONS = "positions"
     PORTFOLIO_ANALYSIS = "portfolio_analysis"
+    DAILY_ATTENTION = "daily_attention"
     PORTFOLIO_HISTORY = "portfolio_history"
     PORTFOLIO_TREND = "portfolio_trend"
     PORTFOLIO_WEEKLY_SUMMARY = "portfolio_weekly_summary"
@@ -100,6 +106,7 @@ class InteractionResult:
     trade_intel_results: tuple[TradeIntelResult, ...] = ()
     comparison_result: SymbolComparisonResult | None = None
     temporal_result: PortfolioTemporalResult | None = None
+    daily_attention_result: DailyAttentionResult | None = None
 
 
 _TOKEN_RE = re.compile(r"\b[A-Za-z][A-Za-z0-9.]{0,5}\b")
@@ -273,6 +280,16 @@ def route_query(
     )
     if temporal_plan is not None:
         return temporal_plan
+    if routing_resolution.contract.destination is RoutingDestination.DAILY_ATTENTION:
+        return InteractionPlan(
+            query=clean_query,
+            intent=InteractionIntent.DAILY_ATTENTION,
+            symbols=(),
+            mode=AnalysisMode.DEEP,
+            engine_paths=(_daily_attention_engine_path(),),
+            reason=routing_resolution.reason,
+            routing_destination=RoutingDestination.DAILY_ATTENTION,
+        )
     if routing_resolution.fail_closed and has_temporal_routing_signal(clean_query):
         return InteractionPlan(
             query=clean_query,
@@ -380,13 +397,22 @@ def run_interaction(
     force_portfolio: bool = False,
     history_db_path: str | Path = DEFAULT_PORTFOLIO_HISTORY_DB,
     portfolio_scope_id: str = DEFAULT_PORTFOLIO_SCOPE_ID,
+    symbols_config_path: str | Path = "config/symbols.yaml",
 ) -> InteractionResult:
     """Run a natural-language prompt through the existing engine path."""
 
     if providers not in {"mock", "configured"}:
         raise ValueError("providers must be 'mock' or 'configured'")
 
-    plan = force_portfolio_query(query) if force_portfolio else route_query(query, context_symbols=context_symbols)
+    plan = (
+        force_portfolio_query(query)
+        if force_portfolio
+        else route_query(
+            query,
+            context_symbols=context_symbols,
+            symbols_config_path=str(symbols_config_path),
+        )
+    )
 
     if plan.intent is InteractionIntent.UNKNOWN:
         output = (
@@ -424,6 +450,30 @@ def run_interaction(
             plan=plan,
             output=output,
             temporal_result=temporal_result,
+        )
+
+    if plan.intent is InteractionIntent.DAILY_ATTENTION:
+        router = (
+            build_mock_router(degraded=degraded)
+            if providers == "mock"
+            else build_configured_router(config_path, degraded=degraded)
+        )
+        daily_attention_result = analyze_daily_attention(
+            plan.query,
+            router,
+            symbols_config_path=symbols_config_path,
+            degraded=degraded,
+        )
+        output = format_concise_response(
+            format_daily_attention(daily_attention_result),
+            ConciseResponseKind.DAILY_ATTENTION,
+        )
+        assert_safe_response({"Daily Attention": output})
+        return InteractionResult(
+            plan=plan,
+            output=output,
+            portfolio_result=daily_attention_result.portfolio_result,
+            daily_attention_result=daily_attention_result,
         )
 
     if plan.intent is InteractionIntent.PORTFOLIO_ANALYSIS:
@@ -836,6 +886,16 @@ def _portfolio_question_kind(lowered_query: str) -> PortfolioQuestionKind:
     if "biggest risk" in lowered_query or "worry" in lowered_query or "worried" in lowered_query:
         return PortfolioQuestionKind.BIGGEST_RISK
     return PortfolioQuestionKind.BRIEFING
+
+
+def _daily_attention_engine_path() -> str:
+    return (
+        "interaction.route_query -> routing_contracts.resolve_routing_contract -> "
+        "daily_attention.analyze_daily_attention -> analyze_portfolio_with_router once -> "
+        "reuse held AnalysisResult objects -> analyze_with_router for enabled non-held symbols -> "
+        "analyze_trade_intel_from_analysis -> daily_attention.format_daily_attention -> "
+        "concise_response.format_concise_response -> safety.assert_safe_response"
+    )
 
 
 def _analysis_engine_path(symbol: str, mode: AnalysisMode) -> str:

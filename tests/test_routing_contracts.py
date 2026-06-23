@@ -65,6 +65,10 @@ class RoutingContractRegistryTests(unittest.TestCase):
                 RoutingOwner.PI1,
                 RoutingDestination.PI1_CURRENT_STATE,
             ),
+            QuestionCategory.DAILY_ATTENTION: (
+                RoutingOwner.DAILY_ATTENTION,
+                RoutingDestination.DAILY_ATTENTION,
+            ),
             QuestionCategory.PI2_CHANGE_HISTORY: (
                 RoutingOwner.PI2,
                 RoutingDestination.PI2_CHANGE_HISTORY,
@@ -210,7 +214,7 @@ class RoutingContractResolutionTests(unittest.TestCase):
             (
                 "What deserves my attention today?",
                 (),
-                QuestionCategory.PI3_REVIEW,
+                QuestionCategory.DAILY_ATTENTION,
             ),
             (
                 "How healthy is my portfolio?",
