@@ -205,7 +205,6 @@ class DailyStateDataContractTests(unittest.TestCase):
         import ai_market_workstation.daily_state as daily_state
 
         self.assertFalse(hasattr(daily_state, "analyze_daily_state"))
-        self.assertFalse(hasattr(daily_state, "compare_daily_state_snapshots"))
         self.assertFalse(hasattr(daily_state, "format_daily_state"))
 
 
