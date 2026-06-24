@@ -201,10 +201,9 @@ class DailyStateDataContractTests(unittest.TestCase):
         }
         self.assertTrue(prohibited.isdisjoint(all_field_names))
 
-    def test_phase_one_does_not_expose_engines_or_formatters(self) -> None:
+    def test_contract_does_not_expose_formatter(self) -> None:
         import ai_market_workstation.daily_state as daily_state
 
-        self.assertFalse(hasattr(daily_state, "analyze_daily_state"))
         self.assertFalse(hasattr(daily_state, "format_daily_state"))
 
 

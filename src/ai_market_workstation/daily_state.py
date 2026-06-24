@@ -1,19 +1,22 @@
-"""Daily State Engine data contracts and pure projections.
+"""Daily State Engine data contracts, projections, transitions, and orchestration.
 
-This module does not persist snapshots, classify transitions, route questions,
-format output, call providers, or add a new scoring system.
+This module does not route questions, format output, call providers directly,
+or add a new scoring system.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from datetime import date, timedelta
 from enum import Enum
+from typing import Literal, Protocol
 
 from ai_market_workstation.daily_attention import (
     AttentionLane,
     DailyAttentionResult,
     DailyAttentionScopeSymbol,
     DailyAttentionSymbolState,
+    analyze_daily_attention,
 )
 from ai_market_workstation.trade_intel import (
     CatalystKind,
@@ -21,6 +24,35 @@ from ai_market_workstation.trade_intel import (
     SetupStatus,
     VolumeState,
 )
+
+
+DailyStateBaseline = Literal["previous", "yesterday", "last_review"]
+
+
+class DailyStateRepository(Protocol):
+    """Small repository surface needed by the Daily State engine."""
+
+    def insert_snapshot(self, snapshot: "DailyStateSnapshot") -> int:
+        ...
+
+    def get_latest_snapshot(
+        self,
+        scope_id: str | None = None,
+    ) -> "DailyStateSnapshot | None":
+        ...
+
+    def get_previous_snapshot(
+        self,
+        before_snapshot_id: int | None = None,
+    ) -> "DailyStateSnapshot | None":
+        ...
+
+    def get_latest_snapshot_for_market_date(
+        self,
+        market_date_et: str,
+        before_snapshot_id: int | None = None,
+    ) -> "DailyStateSnapshot | None":
+        ...
 
 
 class DailyStateTransitionType(str, Enum):
@@ -117,6 +149,107 @@ class DailyStateResult:
     advisory_note: str = "Research context, not an instruction to trade."
 
 
+def analyze_daily_state(
+    question: str,
+    router,
+    *,
+    repository: DailyStateRepository | None = None,
+    baseline: DailyStateBaseline = "previous",
+    persist_current: bool = False,
+) -> DailyStateResult:
+    """Run Daily Attention, project state, load a baseline, and compare.
+
+    This is orchestration only. It does not add routing, formatting, storage
+    schema changes, new provider calls beyond Daily Attention, or new
+    transition rules.
+    """
+
+    clean_question = _clean_text(question)
+    attention_result = analyze_daily_attention(clean_question, router)
+    current_snapshot = build_daily_state_snapshot_from_attention(
+        attention_result,
+        question=clean_question,
+    )
+    if not attention_result.available or not current_snapshot.available:
+        return _unavailable_daily_state_result(
+            question=clean_question,
+            current_snapshot=current_snapshot,
+            answer="Daily State is unavailable because current Daily Attention is unavailable.",
+            confidence_caps=("current_daily_attention_unavailable",),
+            limitations=(
+                "Current Daily Attention is unavailable; no Daily State baseline comparison was attempted.",
+            ),
+        )
+
+    if repository is None:
+        return _unavailable_daily_state_result(
+            question=clean_question,
+            current_snapshot=current_snapshot,
+            answer="Daily State baseline is unavailable; no transitions were inferred.",
+            confidence_caps=("baseline_unavailable",),
+            limitations=(
+                "No Daily State repository was provided for baseline lookup.",
+            ),
+        )
+
+    if persist_current:
+        try:
+            snapshot_id = repository.insert_snapshot(current_snapshot)
+        except Exception as exc:  # pragma: no cover - exact storage errors vary.
+            return _unavailable_daily_state_result(
+                question=clean_question,
+                current_snapshot=current_snapshot,
+                answer="Daily State is unavailable because the current snapshot could not be persisted.",
+                confidence_caps=("snapshot_persistence_failed",),
+                limitations=(
+                    f"Daily State repository write failed: {exc}",
+                    "No baseline comparison was attempted.",
+                ),
+            )
+        current_snapshot = replace(current_snapshot, snapshot_id=snapshot_id)
+
+    baseline_snapshot, baseline_limitations = _load_daily_state_baseline(
+        repository,
+        current_snapshot,
+        baseline,
+    )
+    if baseline_snapshot is None:
+        return _unavailable_daily_state_result(
+            question=clean_question,
+            current_snapshot=current_snapshot,
+            answer="Daily State baseline is unavailable; no transitions were inferred.",
+            confidence_caps=("baseline_unavailable",),
+            limitations=baseline_limitations,
+        )
+
+    scope_limitations = _scope_mismatch_limitations(
+        current_snapshot,
+        baseline_snapshot,
+    )
+    if scope_limitations:
+        return _unavailable_daily_state_result(
+            question=clean_question,
+            current_snapshot=current_snapshot,
+            baseline_snapshot=baseline_snapshot,
+            answer="Daily State baseline scope differs from the current scope; no transitions were inferred.",
+            confidence_caps=("baseline_scope_mismatch",),
+            limitations=scope_limitations,
+        )
+
+    transitions = compare_daily_state_snapshots(current_snapshot, baseline_snapshot)
+    return DailyStateResult(
+        question=clean_question,
+        available=True,
+        current_snapshot=current_snapshot,
+        baseline_snapshot=baseline_snapshot,
+        transitions=transitions,
+        answer=_daily_state_answer(transitions, baseline),
+        confidence=_result_confidence(current_snapshot),
+        confidence_caps=_result_confidence_caps(current_snapshot),
+        limitations=_result_limitations(current_snapshot),
+    )
+
+
 def build_daily_state_snapshot_from_attention(
     result: DailyAttentionResult,
     *,
@@ -171,6 +304,186 @@ def compare_daily_state_snapshots(
             continue
         transitions.append(_classify_transition(current_symbol, baseline_symbol))
     return tuple(transitions)
+
+
+def _load_daily_state_baseline(
+    repository: DailyStateRepository,
+    current_snapshot: DailyStateSnapshot,
+    baseline: DailyStateBaseline,
+) -> tuple[DailyStateSnapshot | None, tuple[str, ...]]:
+    try:
+        if baseline == "previous":
+            if current_snapshot.snapshot_id is not None:
+                snapshot = repository.get_previous_snapshot(
+                    before_snapshot_id=current_snapshot.snapshot_id,
+                )
+            else:
+                snapshot = repository.get_latest_snapshot()
+            return snapshot, _missing_baseline_limitations("previous")
+
+        if baseline == "yesterday":
+            market_date = _previous_market_date_et(current_snapshot.market_date_et)
+            if market_date is None:
+                return None, (
+                    "Daily State yesterday baseline is unavailable because the current market date is unavailable.",
+                )
+            snapshot = repository.get_latest_snapshot_for_market_date(
+                market_date,
+                before_snapshot_id=current_snapshot.snapshot_id,
+            )
+            return snapshot, _missing_baseline_limitations(
+                f"yesterday ({market_date})"
+            )
+
+        if baseline == "last_review":
+            return None, (
+                "Daily State last_review baseline is unavailable because Daily State snapshots do not store review metadata yet.",
+            )
+    except Exception as exc:  # pragma: no cover - exact storage errors vary.
+        return None, (
+            f"Daily State baseline lookup failed: {exc}",
+            "No transitions were inferred.",
+        )
+
+    return None, (
+        f"Unsupported Daily State baseline '{baseline}'.",
+        "No transitions were inferred.",
+    )
+
+
+def _missing_baseline_limitations(baseline_label: str) -> tuple[str, ...]:
+    return (
+        f"No prior Daily State {baseline_label} baseline snapshot is available.",
+    )
+
+
+def _previous_market_date_et(market_date_et: str) -> str | None:
+    try:
+        current = date.fromisoformat(market_date_et)
+    except ValueError:
+        return None
+
+    candidate = current - timedelta(days=1)
+    while candidate.weekday() >= 5:
+        candidate -= timedelta(days=1)
+    return candidate.isoformat()
+
+
+def _scope_mismatch_limitations(
+    current_snapshot: DailyStateSnapshot,
+    baseline_snapshot: DailyStateSnapshot,
+) -> tuple[str, ...]:
+    limitations: list[str] = []
+    if current_snapshot.scope_symbols != baseline_snapshot.scope_symbols:
+        limitations.append(
+            "Daily State baseline scope symbols differ from the current scope; transitions are not comparable."
+        )
+    if current_snapshot.enabled_watchlists != baseline_snapshot.enabled_watchlists:
+        limitations.append(
+            "Daily State baseline enabled watchlists differ from the current scope; transitions are not comparable."
+        )
+    return tuple(limitations)
+
+
+def _unavailable_daily_state_result(
+    *,
+    question: str,
+    current_snapshot: DailyStateSnapshot | None,
+    answer: str,
+    confidence_caps: tuple[str, ...],
+    limitations: tuple[str, ...],
+    baseline_snapshot: DailyStateSnapshot | None = None,
+) -> DailyStateResult:
+    return DailyStateResult(
+        question=question,
+        available=False,
+        current_snapshot=current_snapshot,
+        baseline_snapshot=baseline_snapshot,
+        transitions=(),
+        answer=answer,
+        confidence=0,
+        confidence_caps=_dedupe(
+            _result_confidence_caps(current_snapshot)
+            + confidence_caps
+        ),
+        limitations=_dedupe(
+            _result_limitations(current_snapshot)
+            + limitations
+        ),
+    )
+
+
+def _daily_state_answer(
+    transitions: tuple[DailyStateTransition, ...],
+    baseline: DailyStateBaseline,
+) -> str:
+    if not transitions:
+        return (
+            f"Daily State compared current Daily Attention with the {baseline} "
+            "baseline and found no comparable symbols."
+        )
+
+    material = tuple(
+        transition
+        for transition in transitions
+        if transition.transition_type is not DailyStateTransitionType.UNCHANGED
+    )
+    if not material:
+        return (
+            f"Daily State compared current Daily Attention with the {baseline} "
+            "baseline and found no material transitions."
+        )
+
+    summary = ", ".join(
+        f"{transition.symbol}: {transition.transition_type.value}"
+        for transition in material
+    )
+    return (
+        f"Daily State compared current Daily Attention with the {baseline} "
+        f"baseline and found {len(material)} material transition(s): {summary}."
+    )
+
+
+def _result_confidence(snapshot: DailyStateSnapshot | None) -> int:
+    if snapshot is None:
+        return 0
+    scores = tuple(
+        symbol.confidence_score
+        for symbol in snapshot.symbols
+        if symbol.confidence_score is not None
+    )
+    if not scores:
+        return 0
+    return min(scores)
+
+
+def _result_confidence_caps(snapshot: DailyStateSnapshot | None) -> tuple[str, ...]:
+    if snapshot is None:
+        return ()
+    return _dedupe(
+        tuple(
+            cap
+            for symbol in snapshot.symbols
+            for cap in symbol.confidence_caps
+        )
+    )
+
+
+def _result_limitations(snapshot: DailyStateSnapshot | None) -> tuple[str, ...]:
+    if snapshot is None:
+        return ()
+    return _dedupe(
+        snapshot.limitations
+        + tuple(
+            limitation
+            for symbol in snapshot.symbols
+            for limitation in symbol.limitations
+        )
+    )
+
+
+def _clean_text(value: str) -> str:
+    return " ".join(value.split())
 
 
 def _classify_transition(
@@ -626,11 +939,14 @@ def _dedupe(values: tuple[str, ...]) -> tuple[str, ...]:
 
 __all__ = [
     "DAILY_STATE_TRANSITION_PRIORITY",
+    "DailyStateBaseline",
+    "DailyStateRepository",
     "DailyStateResult",
     "DailyStateSnapshot",
     "DailyStateSymbolSnapshot",
     "DailyStateTransition",
     "DailyStateTransitionType",
+    "analyze_daily_state",
     "build_daily_state_snapshot_from_attention",
     "compare_daily_state_snapshots",
 ]
