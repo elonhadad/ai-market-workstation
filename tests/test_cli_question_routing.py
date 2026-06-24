@@ -127,7 +127,8 @@ class CliQuestionRoutingTests(unittest.TestCase):
 
         self.assertEqual(second_exit, 0)
         self.assertIn("daily_state.analyze_daily_state", second_output)
-        self.assertIn("Daily State compared current Daily Attention", second_output)
+        self.assertIn("No stronger setups detected.", second_output)
+        self.assertIn("Changed:", second_output)
         self.assertNotIn("baseline_unavailable", second_output)
 
 

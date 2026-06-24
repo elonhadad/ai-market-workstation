@@ -155,6 +155,163 @@ class DailyStateFormatterTests(unittest.TestCase):
         self.assertIn("Changed\nNo material Daily State transitions.", output)
         self.assertNotIn("- RGTI:", output)
 
+    def test_failed_focused_answer_when_no_failed_transitions(self) -> None:
+        output = format_daily_state(
+            _result(
+                question="What failed?",
+                transitions=(
+                    _transition(
+                        DailyStateTransitionType.NO_LONGER_DATA_LIMITED,
+                        symbol="MRVL",
+                    ),
+                ),
+            )
+        )
+
+        answer = _answer(output)
+        self.assertEqual(answer, "No failed setups detected.")
+        self.assertIn("Data Limited\n- MRVL: no longer data-limited", output)
+
+    def test_failed_focused_answer_with_failed_transition(self) -> None:
+        output = format_daily_state(
+            _result(
+                question="What failed?",
+                transitions=(
+                    _transition(
+                        DailyStateTransitionType.FAILED,
+                        symbol="MRVL",
+                        current_setup_status=SetupStatus.FAILED,
+                        current_lane=AttentionLane.FAILED_SETUP,
+                    ),
+                    _transition(DailyStateTransitionType.STRONGER, symbol="RGTI"),
+                ),
+            )
+        )
+
+        answer = _answer(output)
+        self.assertEqual(answer, "Failed setups detected: MRVL.")
+        self.assertNotIn("RGTI", answer)
+
+    def test_revived_focused_answer_when_no_revived_transitions(self) -> None:
+        output = format_daily_state(
+            _result(
+                question="What revived?",
+                transitions=(_transition(DailyStateTransitionType.WEAKER),),
+            )
+        )
+
+        self.assertEqual(_answer(output), "No revived setups detected.")
+
+    def test_stronger_focused_answer_ignores_weaker_transitions(self) -> None:
+        output = format_daily_state(
+            _result(
+                question="What got stronger?",
+                transitions=(
+                    _transition(DailyStateTransitionType.WEAKER, symbol="MRVL"),
+                    _transition(DailyStateTransitionType.STRONGER, symbol="RGTI"),
+                ),
+            )
+        )
+
+        answer = _answer(output)
+        self.assertEqual(answer, "Stronger setups detected: RGTI.")
+        self.assertNotIn("MRVL", answer)
+
+    def test_weaker_focused_answer_ignores_stronger_transitions(self) -> None:
+        output = format_daily_state(
+            _result(
+                question="What got weaker?",
+                transitions=(
+                    _transition(DailyStateTransitionType.STRONGER, symbol="RGTI"),
+                    _transition(DailyStateTransitionType.WEAKER, symbol="MRVL"),
+                ),
+            )
+        )
+
+        answer = _answer(output)
+        self.assertEqual(answer, "Weaker setups detected: MRVL.")
+        self.assertNotIn("RGTI", answer)
+
+    def test_data_limited_focused_answer_ignores_unrelated_transitions(self) -> None:
+        output = format_daily_state(
+            _result(
+                question="What became data-limited?",
+                transitions=(
+                    _transition(DailyStateTransitionType.WEAKER, symbol="MRVL"),
+                    _transition(
+                        DailyStateTransitionType.NEWLY_DATA_LIMITED,
+                        symbol="DRAM",
+                        current_setup_status=SetupStatus.UNAVAILABLE,
+                        current_lane=AttentionLane.DATA_LIMITED,
+                    ),
+                ),
+            )
+        )
+
+        answer = _answer(output)
+        self.assertEqual(answer, "Newly data-limited symbols: DRAM.")
+        self.assertNotIn("MRVL", answer)
+
+    def test_no_longer_data_limited_focused_answer(self) -> None:
+        output = format_daily_state(
+            _result(
+                question="What is no longer data-limited?",
+                transitions=(
+                    _transition(DailyStateTransitionType.WEAKER, symbol="MRVL"),
+                    _transition(
+                        DailyStateTransitionType.NO_LONGER_DATA_LIMITED,
+                        symbol="DRAM",
+                    ),
+                ),
+            )
+        )
+
+        answer = _answer(output)
+        self.assertEqual(answer, "No longer data-limited symbols: DRAM.")
+        self.assertNotIn("MRVL", answer)
+
+    def test_recheck_focused_answer_can_include_multiple_transition_types(self) -> None:
+        output = format_daily_state(
+            _result(
+                question="What should I recheck?",
+                transitions=(
+                    _transition(DailyStateTransitionType.FAILED, symbol="MRVL"),
+                    _transition(DailyStateTransitionType.REVIVED, symbol="RGTI"),
+                    _transition(
+                        DailyStateTransitionType.NEWLY_DATA_LIMITED,
+                        symbol="DRAM",
+                    ),
+                    _transition(DailyStateTransitionType.UNCHANGED, symbol="NBIS"),
+                ),
+            )
+        )
+
+        answer = _answer(output)
+        self.assertEqual(
+            answer,
+            "Recheck candidates: MRVL failed; RGTI revived; DRAM newly data-limited.",
+        )
+        self.assertNotIn("NBIS", answer)
+
+    def test_generic_changed_answer_still_summarizes_all_material_transitions(self) -> None:
+        output = format_daily_state(
+            _result(
+                question="What changed?",
+                transitions=(
+                    _transition(DailyStateTransitionType.WEAKER, symbol="MRVL"),
+                    _transition(DailyStateTransitionType.STRONGER, symbol="RGTI"),
+                ),
+                answer=(
+                    "Daily State compared current Daily Attention with the previous "
+                    "baseline and found 2 material transition(s): MRVL: weaker, RGTI: stronger."
+                ),
+            )
+        )
+
+        answer = _answer(output)
+        self.assertIn("MRVL: weaker", answer)
+        self.assertIn("RGTI: stronger", answer)
+
     def test_confidence_caps_limitations_and_advisory_visible(self) -> None:
         output = format_daily_state(
             _result(
@@ -227,6 +384,7 @@ class DailyStateFormatterTests(unittest.TestCase):
 
 def _result(
     *,
+    question: str = "What changed?",
     available: bool = True,
     current_snapshot: DailyStateSnapshot | None | object = _DEFAULT_SNAPSHOT,
     baseline_snapshot: DailyStateSnapshot | None | object = _DEFAULT_SNAPSHOT,
@@ -250,7 +408,7 @@ def _result(
         else baseline_snapshot
     )
     return DailyStateResult(
-        question="What changed?",
+        question=question,
         available=available,
         current_snapshot=current,
         baseline_snapshot=baseline,
@@ -260,6 +418,10 @@ def _result(
         confidence_caps=confidence_caps,
         limitations=limitations,
     )
+
+
+def _answer(output: str) -> str:
+    return output.split("Answer\n", 1)[1].split("\n\n", 1)[0]
 
 
 def _transition(

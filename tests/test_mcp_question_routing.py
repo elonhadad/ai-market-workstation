@@ -96,7 +96,7 @@ class McpQuestionRoutingTests(unittest.TestCase):
     def test_mcp_ask_market_reaches_daily_state(self) -> None:
         cases = (
             ("What changed?", "no prior Daily State snapshot exists"),
-            ("What became data-limited?", "Daily State compared current Daily Attention"),
+            ("What became data-limited?", "No newly data-limited symbols detected."),
         )
 
         with tempfile.TemporaryDirectory() as tmpdir:

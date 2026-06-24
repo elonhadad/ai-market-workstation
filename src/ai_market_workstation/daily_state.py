@@ -363,6 +363,9 @@ def _format_daily_state_answer(result: DailyStateResult) -> str:
             f"{result.answer} Change detection is unavailable because no prior "
             "Daily State snapshot exists."
         )
+    focused_answer = _focused_daily_state_answer(result)
+    if focused_answer is not None:
+        return focused_answer
     return result.answer
 
 
@@ -419,6 +422,119 @@ def _format_recheck_section(result: DailyStateResult) -> str:
         f"- {transition.symbol}: {_transition_label(transition.transition_type)}."
         for transition in transitions
     )
+
+
+def _focused_daily_state_answer(result: DailyStateResult) -> str | None:
+    if not result.available:
+        return None
+
+    question = _clean_text(result.question).lower()
+    focus = _daily_state_answer_focus(question)
+    if focus is None:
+        return None
+    if focus == "recheck":
+        return _focused_recheck_answer(result)
+
+    transition_types, present, absent = _FOCUSED_ANSWER_RULES[focus]
+    transitions = _transitions_of_types(result, transition_types)
+    if not transitions:
+        return absent
+    return f"{present}: {_transition_symbols(transitions)}."
+
+
+_FOCUSED_ANSWER_RULES: dict[
+    str,
+    tuple[tuple[DailyStateTransitionType, ...], str, str],
+] = {
+    "failed": (
+        (DailyStateTransitionType.FAILED,),
+        "Failed setups detected",
+        "No failed setups detected.",
+    ),
+    "revived": (
+        (DailyStateTransitionType.REVIVED,),
+        "Revived setups detected",
+        "No revived setups detected.",
+    ),
+    "stronger": (
+        (DailyStateTransitionType.STRONGER,),
+        "Stronger setups detected",
+        "No stronger setups detected.",
+    ),
+    "weaker": (
+        (DailyStateTransitionType.WEAKER,),
+        "Weaker setups detected",
+        "No weaker setups detected.",
+    ),
+    "newly_data_limited": (
+        (DailyStateTransitionType.NEWLY_DATA_LIMITED,),
+        "Newly data-limited symbols",
+        "No newly data-limited symbols detected.",
+    ),
+    "no_longer_data_limited": (
+        (DailyStateTransitionType.NO_LONGER_DATA_LIMITED,),
+        "No longer data-limited symbols",
+        "No symbols are newly less data-limited.",
+    ),
+}
+
+
+def _daily_state_answer_focus(question: str) -> str | None:
+    if "recheck" in question:
+        return "recheck"
+    if "failed" in question or "what failed" in question:
+        return "failed"
+    if "revived" in question or "what revived" in question:
+        return "revived"
+    if "stronger" in question or "got stronger" in question:
+        return "stronger"
+    if "weaker" in question or "got weaker" in question:
+        return "weaker"
+    if (
+        "no longer data-limited" in question
+        or "no longer data limited" in question
+        or "less data-limited" in question
+        or "less data limited" in question
+    ):
+        return "no_longer_data_limited"
+    if "became data-limited" in question or "became data limited" in question:
+        return "newly_data_limited"
+    return None
+
+
+def _focused_recheck_answer(result: DailyStateResult) -> str:
+    transitions = _transitions_of_types(
+        result,
+        tuple(
+            transition_type
+            for transition_type in DAILY_STATE_TRANSITION_PRIORITY
+            if transition_type is not DailyStateTransitionType.UNCHANGED
+        ),
+    )
+    if not transitions:
+        return "No Daily State recheck candidates detected."
+    items = "; ".join(
+        f"{transition.symbol} {_transition_label(transition.transition_type)}"
+        for transition in transitions
+    )
+    return f"Recheck candidates: {items}."
+
+
+def _transitions_of_types(
+    result: DailyStateResult,
+    transition_types: tuple[DailyStateTransitionType, ...],
+) -> tuple[DailyStateTransition, ...]:
+    return tuple(
+        transition
+        for transition in result.transitions
+        if transition.transition_type in transition_types
+    )
+
+
+def _transition_symbols(
+    transitions: tuple[DailyStateTransition, ...],
+) -> str:
+    return ", ".join(transition.symbol for transition in transitions)
 
 
 def _format_daily_state_confidence(result: DailyStateResult) -> str:
