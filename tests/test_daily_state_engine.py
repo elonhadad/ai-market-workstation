@@ -244,7 +244,7 @@ class DailyStateEngineTests(unittest.TestCase):
         for module in prohibited:
             self.assertNotIn(module, imported_modules)
             self.assertFalse(any(name.startswith(module) for name in imported_names))
-        self.assertFalse(hasattr(daily_state, "format_daily_state"))
+        self.assertFalse(hasattr(daily_state, "route_daily_state_question"))
 
     def test_deterministic_result(self) -> None:
         attention_result = _attention_result()

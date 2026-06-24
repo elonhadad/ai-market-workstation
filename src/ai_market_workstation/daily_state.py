@@ -1,7 +1,7 @@
 """Daily State Engine data contracts, projections, transitions, and orchestration.
 
-This module does not route questions, format output, call providers directly,
-or add a new scoring system.
+This module does not route questions, call providers directly, or add a new
+scoring system.
 """
 
 from __future__ import annotations
@@ -17,6 +17,10 @@ from ai_market_workstation.daily_attention import (
     DailyAttentionScopeSymbol,
     DailyAttentionSymbolState,
     analyze_daily_attention,
+)
+from ai_market_workstation.safety import (
+    assert_safe_response,
+    validate_trade_intel_text,
 )
 from ai_market_workstation.trade_intel import (
     CatalystKind,
@@ -304,6 +308,171 @@ def compare_daily_state_snapshots(
             continue
         transitions.append(_classify_transition(current_symbol, baseline_symbol))
     return tuple(transitions)
+
+
+def format_daily_state(result: DailyStateResult) -> str:
+    """Render one compact Daily State report from an existing engine result."""
+
+    sections = {
+        "Answer": _format_daily_state_answer(result),
+        "Changed": _format_changed_section(result),
+        "Got Stronger": _format_transition_section(
+            result,
+            (DailyStateTransitionType.STRONGER,),
+        ),
+        "Got Weaker": _format_transition_section(
+            result,
+            (DailyStateTransitionType.WEAKER,),
+        ),
+        "Failed": _format_transition_section(
+            result,
+            (DailyStateTransitionType.FAILED,),
+        ),
+        "Revived": _format_transition_section(
+            result,
+            (DailyStateTransitionType.REVIVED,),
+        ),
+        "Near Confirmation": _format_transition_section(
+            result,
+            (DailyStateTransitionType.NEAR_CONFIRMATION,),
+        ),
+        "Data Limited": _format_transition_section(
+            result,
+            (
+                DailyStateTransitionType.NEWLY_DATA_LIMITED,
+                DailyStateTransitionType.NO_LONGER_DATA_LIMITED,
+            ),
+        ),
+        "Recheck": _format_recheck_section(result),
+        "Confidence": _format_daily_state_confidence(result),
+        "Limitations": _format_daily_state_limitations(result),
+        "Advisory": result.advisory_note,
+    }
+    rendered = "\n\n".join(
+        f"{title}\n{body}"
+        for title, body in sections.items()
+    )
+    assert_safe_response(sections)
+    validate_trade_intel_text(rendered)
+    return rendered
+
+
+def _format_daily_state_answer(result: DailyStateResult) -> str:
+    if _missing_prior_snapshot(result):
+        return (
+            f"{result.answer} Change detection is unavailable because no prior "
+            "Daily State snapshot exists."
+        )
+    return result.answer
+
+
+def _missing_prior_snapshot(result: DailyStateResult) -> bool:
+    if result.available:
+        return False
+    if result.baseline_snapshot is not None:
+        return False
+    return any(
+        limitation.startswith("No prior Daily State ")
+        and "baseline snapshot is available" in limitation
+        for limitation in result.limitations
+    )
+
+
+def _format_changed_section(result: DailyStateResult) -> str:
+    material = _material_transitions(result)
+    if not material:
+        if result.available:
+            return "No material Daily State transitions."
+        return "Change detection unavailable."
+    return "\n".join(_format_transition_line(transition) for transition in material)
+
+
+def _format_transition_section(
+    result: DailyStateResult,
+    transition_types: tuple[DailyStateTransitionType, ...],
+) -> str:
+    transitions = tuple(
+        transition
+        for transition in result.transitions
+        if transition.transition_type in transition_types
+    )
+    if not transitions:
+        return "None."
+    return "\n".join(_format_transition_line(transition) for transition in transitions)
+
+
+def _format_recheck_section(result: DailyStateResult) -> str:
+    if not result.available:
+        return "Recheck unavailable until Daily State change detection is available."
+
+    transitions = tuple(
+        transition
+        for transition_type in DAILY_STATE_TRANSITION_PRIORITY
+        if transition_type is not DailyStateTransitionType.UNCHANGED
+        for transition in result.transitions
+        if transition.transition_type is transition_type
+    )
+    if not transitions:
+        return "No material recheck candidates from Daily State transitions."
+
+    return "\n".join(
+        f"- {transition.symbol}: {_transition_label(transition.transition_type)}."
+        for transition in transitions
+    )
+
+
+def _format_daily_state_confidence(result: DailyStateResult) -> str:
+    lines = [f"{result.confidence}/100."]
+    if result.confidence_caps:
+        lines.append("Caps: " + "; ".join(result.confidence_caps) + ".")
+    else:
+        lines.append("Caps: none.")
+    return "\n".join(lines)
+
+
+def _format_daily_state_limitations(result: DailyStateResult) -> str:
+    if not result.limitations:
+        return "None stated."
+    return "\n".join(f"- {limitation}" for limitation in result.limitations)
+
+
+def _material_transitions(
+    result: DailyStateResult,
+) -> tuple[DailyStateTransition, ...]:
+    return tuple(
+        transition
+        for transition in result.transitions
+        if transition.transition_type is not DailyStateTransitionType.UNCHANGED
+    )
+
+
+def _format_transition_line(transition: DailyStateTransition) -> str:
+    parts = [
+        f"- {transition.symbol}: {_transition_label(transition.transition_type)}",
+        f"status {transition.current_setup_status.value}",
+        f"confidence {transition.confidence}/100",
+    ]
+    if transition.confidence_caps:
+        parts.append("caps " + ", ".join(transition.confidence_caps))
+    if transition.evidence:
+        parts.append("evidence " + " ".join(transition.evidence))
+    if transition.limitations:
+        parts.append("limitations " + " ".join(transition.limitations))
+    return "; ".join(parts) + "."
+
+
+def _transition_label(transition_type: DailyStateTransitionType) -> str:
+    labels = {
+        DailyStateTransitionType.NEWLY_DATA_LIMITED: "newly data-limited",
+        DailyStateTransitionType.FAILED: "failed",
+        DailyStateTransitionType.NO_LONGER_DATA_LIMITED: "no longer data-limited",
+        DailyStateTransitionType.REVIVED: "revived",
+        DailyStateTransitionType.NEAR_CONFIRMATION: "near confirmation",
+        DailyStateTransitionType.WEAKER: "weaker",
+        DailyStateTransitionType.STRONGER: "stronger",
+        DailyStateTransitionType.UNCHANGED: "unchanged",
+    }
+    return labels[transition_type]
 
 
 def _load_daily_state_baseline(
@@ -949,4 +1118,5 @@ __all__ = [
     "analyze_daily_state",
     "build_daily_state_snapshot_from_attention",
     "compare_daily_state_snapshots",
+    "format_daily_state",
 ]

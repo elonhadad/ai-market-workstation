@@ -265,9 +265,9 @@ class DailyStateProjectionTests(unittest.TestCase):
             any(name.startswith("ai_market_workstation.providers") for name in imported_names)
         )
 
-    def test_projection_phase_does_not_expose_transition_helper_routing_or_formatter(self) -> None:
+    def test_projection_phase_does_not_expose_transition_helper_or_routing(self) -> None:
         self.assertFalse(hasattr(daily_state, "classify_daily_state_transition"))
-        self.assertFalse(hasattr(daily_state, "format_daily_state"))
+        self.assertFalse(hasattr(daily_state, "route_daily_state_question"))
 
 
 if __name__ == "__main__":
