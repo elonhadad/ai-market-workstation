@@ -589,8 +589,9 @@ def _answer(result: DailyAttentionResult) -> str:
         )
     )
     scoped_count = len(result.scope.symbols) if result.scope is not None else 0
-    if scoped_count and len(data_limited_symbols) == scoped_count:
+    if _all_scoped_symbols_are_data_limited(result):
         return (
+            "No high-confidence attention candidate is available. "
             f"All {scoped_count} scoped symbols are data-limited; no reliable "
             "current Daily Attention conclusion is supported."
         )
@@ -645,7 +646,189 @@ def _format_lane(
     items = _items_for_lane(result, lane)
     if not items:
         return "None."
+    if lane is AttentionLane.DATA_LIMITED and _all_scoped_symbols_are_data_limited(result):
+        return _format_all_data_limited_mode(result, items)
     return "\n".join(_format_item(item) for item in items)
+
+
+def _all_scoped_symbols_are_data_limited(result: DailyAttentionResult) -> bool:
+    if result.scope is None:
+        return False
+    scoped_symbols = tuple(scoped.symbol for scoped in result.scope.symbols)
+    if not scoped_symbols:
+        return False
+    data_limited_symbols = {
+        item.symbol
+        for item in result.items
+        if item.attention_lane is AttentionLane.DATA_LIMITED
+    }
+    supported_symbols = {
+        item.symbol
+        for item in result.items
+        if item.attention_lane is not AttentionLane.DATA_LIMITED
+    }
+    return (
+        not supported_symbols
+        and all(symbol in data_limited_symbols for symbol in scoped_symbols)
+    )
+
+
+def _format_all_data_limited_mode(
+    result: DailyAttentionResult,
+    items: tuple[DailyAttentionItem, ...],
+) -> str:
+    scoped_count = len(result.scope.symbols) if result.scope is not None else len(items)
+    lines = [
+        (
+            "No high-confidence attention candidate is available across "
+            f"{scoped_count} scoped symbol(s)."
+        ),
+        "",
+        "Why data-limited:",
+        *_data_limited_reason_lines(result, items),
+        "",
+        "Closest but still unreliable:",
+        "- Closest to confirmation: "
+        + _candidate_symbols(
+            items,
+            lambda item: _item_evidence_contains(item, "status pending_confirmation"),
+        ),
+        "- Structurally vulnerable: "
+        + _candidate_symbols(
+            items,
+            lambda item: _item_evidence_contains(
+                item,
+                "mv-tic setup: breakdown",
+                "direction bearish",
+                "status failed",
+            ),
+        ),
+        "- Developing but low confidence: "
+        + _candidate_symbols(
+            items,
+            lambda item: _item_evidence_contains(item, "status developing"),
+        ),
+        (
+            "These candidates remain data-limited; they are not reliable "
+            "opportunities."
+        ),
+        "",
+        "Data-limited candidates:",
+        *(_format_item(item) for item in items),
+    ]
+    return "\n".join(lines)
+
+
+def _data_limited_reason_lines(
+    result: DailyAttentionResult,
+    items: tuple[DailyAttentionItem, ...],
+) -> tuple[str, ...]:
+    categories = (
+        (
+            "Stale/fallback price",
+            (
+                "price data is stale",
+                "price data is delayed",
+                "price data is from a fallback provider",
+                "stale price",
+                "delayed price",
+            ),
+        ),
+        (
+            "Fallback candles",
+            (
+                "candles are from a fallback provider",
+                "fallback candles",
+                "historical-only candle",
+            ),
+        ),
+        (
+            "Unreliable or missing volume",
+            (
+                "volume confirmation is incomplete",
+                "volume data is unreliable",
+                "volume is unavailable",
+                "missing volume",
+                "relative volume unavailable",
+            ),
+        ),
+        (
+            "Catalyst/news limitation",
+            (
+                "news data is unavailable",
+                "fresh news is unavailable",
+                "news is stale",
+                "catalyst",
+                "recognized catalyst contradiction",
+            ),
+        ),
+    )
+    lines = [
+        f"- {label}: {_symbols_matching_limitations(items, needles)}."
+        for label, needles in categories
+    ]
+    confidence_caps = _symbols_with_confidence_caps(result, items)
+    lines.append(f"- Confidence caps: {confidence_caps}.")
+    return tuple(lines)
+
+
+def _symbols_matching_limitations(
+    items: tuple[DailyAttentionItem, ...],
+    needles: tuple[str, ...],
+) -> str:
+    symbols = tuple(
+        dict.fromkeys(
+            item.symbol
+            for item in items
+            if any(
+                needle in " ".join(item.limitations).lower()
+                for needle in needles
+            )
+        )
+    )
+    return ", ".join(symbols) if symbols else "not reported by existing limitations"
+
+
+def _symbols_with_confidence_caps(
+    result: DailyAttentionResult,
+    items: tuple[DailyAttentionItem, ...],
+) -> str:
+    labels: list[str] = []
+    if (
+        result.portfolio_result is not None
+        and result.portfolio_result.confidence.caps_applied
+    ):
+        labels.append("PI-1 portfolio")
+    labels.extend(
+        item.symbol
+        for item in items
+        if "caps:" in item.confidence.lower()
+        or "maximum because" in item.confidence.lower()
+    )
+    deduped = tuple(dict.fromkeys(labels))
+    return ", ".join(deduped) if deduped else "not reported by existing confidence output"
+
+
+def _candidate_symbols(
+    items: tuple[DailyAttentionItem, ...],
+    predicate,
+) -> str:
+    symbols = tuple(
+        dict.fromkeys(
+            item.symbol
+            for item in items
+            if predicate(item)
+        )
+    )
+    return ", ".join(symbols) if symbols else "none identified from existing MV-TIC evidence"
+
+
+def _item_evidence_contains(
+    item: DailyAttentionItem,
+    *needles: str,
+) -> bool:
+    text = " ".join(item.evidence).lower()
+    return any(needle in text for needle in needles)
 
 
 def _items_for_lane(

@@ -52,6 +52,11 @@ class McpQuestionRoutingTests(unittest.TestCase):
             ("Compare RGTI QBTS IONQ", "MV-TIC structural evidence"),
             ("How does premarket look today?", "Premarket"),
             ("What deserves my attention today?", "Portfolio Attention"),
+            ("What is near confirmation?", "Near Confirmation"),
+            ("What is data limited?", "Data Limited"),
+            ("Which holding deserves attention first?", "Portfolio Attention"),
+            ("Any failed setups?", "Failed Setup"),
+            ("Any developing setups?", "Developing Setup"),
         )
 
         with tempfile.TemporaryDirectory() as tmpdir:

@@ -294,8 +294,16 @@ _PI3_REVIEW_HINTS = (
 _DAILY_ATTENTION_HINTS = (
     "deserves my attention today",
     "deserves attention today",
+    "deserves attention first",
     "needs my attention today",
     "needs attention today",
+    "near confirmation",
+    "data limited",
+    "data-limited",
+    "failed setups",
+    "developing setups",
+    "holding deserves attention first",
+    "position deserves attention first",
 )
 _PI3_HEALTH_HINTS = (
     "portfolio health",
@@ -336,8 +344,6 @@ _PORTFOLIO_CURRENT_STATE_HINTS = (
     "portfolio strength",
     "worry about my positions",
     "worry about my portfolio",
-    "position deserves attention first",
-    "holding deserves attention first",
 )
 
 

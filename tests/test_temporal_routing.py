@@ -109,10 +109,11 @@ class TemporalRoutingClassificationTests(unittest.TestCase):
             PortfolioTrendWindowPolicy.WEEK_TO_DATE,
         )
 
-    def test_current_state_attention_question_remains_pi1(self) -> None:
+    def test_current_state_attention_question_routes_to_daily_attention(self) -> None:
         plan = route_query("Which position deserves attention first?")
 
-        self.assertIs(plan.intent, InteractionIntent.PORTFOLIO_ANALYSIS)
+        self.assertIs(plan.intent, InteractionIntent.DAILY_ATTENTION)
+        self.assertIs(plan.routing_destination, RoutingDestination.DAILY_ATTENTION)
 
     def test_temporal_conflicts_fail_closed(self) -> None:
         cases = (

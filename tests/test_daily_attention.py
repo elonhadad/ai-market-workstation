@@ -11,7 +11,11 @@ from ai_market_workstation.analysis import analyze_with_router
 from ai_market_workstation.daily_attention import (
     DAILY_ATTENTION_MAX_SYMBOLS,
     AttentionLane,
+    DailyAttentionItem,
+    DailyAttentionResult,
+    DailyAttentionScope,
     DailyAttentionScopeError,
+    DailyAttentionScopeSymbol,
     LocalWatchlist,
     analyze_daily_attention,
     format_daily_attention,
@@ -704,6 +708,7 @@ class DailyAttentionOrchestrationTests(unittest.TestCase):
             {AttentionLane.DATA_LIMITED},
         )
         output = format_daily_attention(result)
+        self.assertIn("No high-confidence attention candidate is available.", output)
         self.assertIn("All 2 scoped symbols are data-limited", output)
         self.assertIn("Base analysis confidence 30%", output)
 
@@ -767,6 +772,101 @@ class DailyAttentionOrchestrationTests(unittest.TestCase):
 
 
 class DailyAttentionFormatterTests(unittest.TestCase):
+    def test_all_data_limited_report_explains_why_and_shows_unreliable_candidates(self) -> None:
+        scope = DailyAttentionScope(
+            symbols=(
+                DailyAttentionScopeSymbol("DRAM", ("portfolio",)),
+                DailyAttentionScopeSymbol("MNTS", ("portfolio",)),
+                DailyAttentionScopeSymbol("NBIS", ("watchlist:focus",)),
+            ),
+            enabled_watchlists=("focus",),
+        )
+        portfolio = _portfolio_result(
+            (
+                _analysis("DRAM", confidence_score=30),
+                _analysis("MNTS", confidence_score=30),
+            ),
+            attention_symbol=None,
+        )
+        items = (
+            DailyAttentionItem(
+                symbol="DRAM",
+                source=("portfolio",),
+                attention_lane=AttentionLane.DATA_LIMITED,
+                evidence=(
+                    "MV-TIC setup: breakout; status pending_confirmation; direction bullish.",
+                ),
+                confidence=(
+                    "MV-TIC 23% - Low confidence. Base analysis confidence 30%. "
+                    "Analysis caps: stale_data_in_portfolio:75. MV-TIC caps: "
+                    "35% maximum because candle context is delayed for this setup type."
+                ),
+                limitations=(
+                    "Price data is stale.",
+                    "Candles are from a fallback provider.",
+                    "Volume confirmation is incomplete.",
+                    "News data is unavailable for catalyst interpretation.",
+                ),
+            ),
+            DailyAttentionItem(
+                symbol="MNTS",
+                source=("portfolio",),
+                attention_lane=AttentionLane.DATA_LIMITED,
+                evidence=(
+                    "MV-TIC setup: breakdown; status pending_confirmation; direction bearish.",
+                ),
+                confidence=(
+                    "MV-TIC 18% - Low confidence. Base analysis confidence 30%. "
+                    "MV-TIC caps: 35% maximum because candle context is delayed for this setup type."
+                ),
+                limitations=(
+                    "Price data is from a fallback provider.",
+                    "Candles are from a fallback provider.",
+                    "Recognized catalyst contradiction: bearish_price_neutral_news.",
+                ),
+            ),
+            DailyAttentionItem(
+                symbol="NBIS",
+                source=("watchlist:focus",),
+                attention_lane=AttentionLane.DATA_LIMITED,
+                evidence=(
+                    "MV-TIC setup: pullback; status developing; direction bullish.",
+                ),
+                confidence="MV-TIC 20% - Low confidence. Base analysis confidence 30%.",
+                limitations=("Volume data is unreliable.",),
+            ),
+        )
+        result = DailyAttentionResult(
+            question="What deserves my attention today?",
+            available=True,
+            scope=scope,
+            items=items,
+            portfolio_result=portfolio,
+            limitations=("Daily Attention uses fallback candle policy.",),
+        )
+
+        output = format_daily_attention(result)
+
+        self.assertTrue(
+            output.startswith(
+                "Answer\nNo high-confidence attention candidate is available."
+            )
+        )
+        self.assertIn("Why data-limited:", output)
+        self.assertIn("Stale/fallback price: DRAM, MNTS.", output)
+        self.assertIn("Fallback candles: DRAM, MNTS.", output)
+        self.assertIn("Unreliable or missing volume: DRAM, NBIS.", output)
+        self.assertIn("Catalyst/news limitation: DRAM, MNTS.", output)
+        self.assertIn("Confidence caps: PI-1 portfolio, DRAM, MNTS.", output)
+        self.assertIn("Closest to confirmation: DRAM, MNTS", output)
+        self.assertIn("Structurally vulnerable: MNTS", output)
+        self.assertIn("Developing but low confidence: NBIS", output)
+        self.assertIn(
+            "These candidates remain data-limited; they are not reliable opportunities.",
+            output,
+        )
+        self.assertIn("Data-limited candidates:", output)
+
     def test_report_is_conclusion_first_safe_and_deterministic(self) -> None:
         analysis = _analysis(
             "DRAM",

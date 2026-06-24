@@ -56,6 +56,31 @@ class CliQuestionRoutingTests(unittest.TestCase):
                 "daily_attention.analyze_daily_attention",
                 "Portfolio Attention",
             ),
+            (
+                "What is near confirmation?",
+                "daily_attention.analyze_daily_attention",
+                "Near Confirmation",
+            ),
+            (
+                "What is data limited?",
+                "daily_attention.analyze_daily_attention",
+                "Data Limited",
+            ),
+            (
+                "Which holding deserves attention first?",
+                "daily_attention.analyze_daily_attention",
+                "Portfolio Attention",
+            ),
+            (
+                "Any failed setups?",
+                "daily_attention.analyze_daily_attention",
+                "Failed Setup",
+            ),
+            (
+                "Any developing setups?",
+                "daily_attention.analyze_daily_attention",
+                "Developing Setup",
+            ),
         )
 
         with tempfile.TemporaryDirectory() as tmpdir:

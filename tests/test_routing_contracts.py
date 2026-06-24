@@ -217,6 +217,31 @@ class RoutingContractResolutionTests(unittest.TestCase):
                 QuestionCategory.DAILY_ATTENTION,
             ),
             (
+                "What is near confirmation?",
+                (),
+                QuestionCategory.DAILY_ATTENTION,
+            ),
+            (
+                "What is data limited?",
+                (),
+                QuestionCategory.DAILY_ATTENTION,
+            ),
+            (
+                "Which holding deserves attention first?",
+                (),
+                QuestionCategory.DAILY_ATTENTION,
+            ),
+            (
+                "Any failed setups?",
+                (),
+                QuestionCategory.DAILY_ATTENTION,
+            ),
+            (
+                "Any developing setups?",
+                (),
+                QuestionCategory.DAILY_ATTENTION,
+            ),
+            (
                 "How healthy is my portfolio?",
                 (),
                 QuestionCategory.PI3_HEALTH,
@@ -273,6 +298,25 @@ class RoutingContractResolutionTests(unittest.TestCase):
                     symbols=("DRAM",),
                 )
                 self.assertIs(resolution.contract.category, expected)
+
+    def test_daily_attention_subquestions_have_bounded_orchestration_ownership(self) -> None:
+        cases = (
+            "What is near confirmation?",
+            "What is data limited?",
+            "Which holding deserves attention first?",
+            "Any failed setups?",
+            "Any developing setups?",
+            "What deserves attention today?",
+        )
+
+        for query in cases:
+            with self.subTest(query=query):
+                resolution = resolve_routing_contract(query)
+                self.assertIs(
+                    resolution.contract.category,
+                    QuestionCategory.DAILY_ATTENTION,
+                )
+                self.assertFalse(resolution.fail_closed)
 
     def test_specific_session_and_pi3_ownership_wins_over_generic_change_words(self) -> None:
         cases = (

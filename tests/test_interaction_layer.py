@@ -197,7 +197,6 @@ class InteractionRoutingTests(unittest.TestCase):
 
     def test_other_portfolio_rank_prompts_route_to_portfolio_analysis(self) -> None:
         cases = (
-            "Which position deserves attention first?",
             "What is hurting my portfolio?",
             "What is carrying my portfolio?",
             "Rank my holdings by strength.",
@@ -207,6 +206,23 @@ class InteractionRoutingTests(unittest.TestCase):
             with self.subTest(query=query):
                 plan = route_query(query)
                 self.assertEqual(plan.intent, InteractionIntent.PORTFOLIO_ANALYSIS)
+                self.assertEqual(plan.symbols, ())
+
+    def test_daily_attention_subquestions_route_to_daily_attention(self) -> None:
+        cases = (
+            "What is near confirmation?",
+            "What is data limited?",
+            "Which position deserves attention first?",
+            "Which holding deserves attention first?",
+            "Any failed setups?",
+            "Any developing setups?",
+            "What deserves attention today?",
+        )
+
+        for query in cases:
+            with self.subTest(query=query):
+                plan = route_query(query)
+                self.assertEqual(plan.intent, InteractionIntent.DAILY_ATTENTION)
                 self.assertEqual(plan.symbols, ())
 
     def test_portfolio_change_prompt_routes_to_portfolio_history(self) -> None:
@@ -418,6 +434,8 @@ class InteractionExecutionTests(unittest.TestCase):
     def test_portfolio_request_output_has_no_forbidden_language(self) -> None:
         result = run_interaction("Which position deserves attention first?", providers="mock")
 
+        self.assertEqual(result.plan.intent, InteractionIntent.DAILY_ATTENTION)
+        self.assertIsNotNone(result.daily_attention_result)
         validate_advisory_text(result.output)
 
     def test_premarket_portfolio_request_uses_session_output(self) -> None:
