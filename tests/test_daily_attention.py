@@ -377,6 +377,14 @@ class DailyAttentionCandlePolicyTests(unittest.TestCase):
         )
         self.assertEqual(candle_provenance[0].provider, "yahoo_fallback")
         self.assertEqual(candle_provenance[0].fallback_chain, ("yahoo_fallback",))
+        self.assertEqual(tuple(state.symbol for state in result.symbol_states), ("DRAM",))
+        self.assertEqual(result.symbol_states[0].sources, ("portfolio",))
+        self.assertTrue(
+            any(
+                provenance.startswith("candles:yahoo_fallback:")
+                for provenance in result.symbol_states[0].provider_provenance
+            )
+        )
         self.assertIn("Candles are from a fallback provider.", format_daily_attention(result))
 
     def test_daily_attention_fails_closed_when_fast_fallback_candles_are_unavailable(self) -> None:

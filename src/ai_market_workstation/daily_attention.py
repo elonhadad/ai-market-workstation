@@ -5,12 +5,16 @@ from __future__ import annotations
 import re
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import UTC, datetime
 from enum import Enum
 from pathlib import Path
 
 from ai_market_workstation.analysis import analyze_with_router
-from ai_market_workstation.market_session import MarketSession, current_market_session
+from ai_market_workstation.market_session import (
+    MarketSession,
+    current_market_session,
+    to_israel,
+)
 from ai_market_workstation.models import (
     AnalysisMode,
     AnalysisRequest,
@@ -29,8 +33,12 @@ from ai_market_workstation.session_validation import (
     validate_session_data,
 )
 from ai_market_workstation.trade_intel import (
+    CatalystKind,
+    LevelAnchor,
+    SetupKind,
     SetupStatus,
     TradeIntelResult,
+    VolumeState,
     analyze_trade_intel_from_analysis,
 )
 
@@ -55,6 +63,34 @@ class DailyAttentionItem:
     evidence: tuple[str, ...]
     confidence: str
     limitations: tuple[str, ...] = field(default_factory=tuple)
+
+
+@dataclass(frozen=True)
+class DailyAttentionSymbolState:
+    """Structured non-rendered symbol state for Daily State projection."""
+
+    symbol: str
+    sources: tuple[str, ...]
+    attention_lane: AttentionLane
+    setup_kind: SetupKind
+    setup_status: SetupStatus
+    confidence_score: int | None
+    confidence_band: str
+    confidence_caps: tuple[str, ...]
+    support_anchor_price: float | None
+    support_anchor_quality: str | None
+    resistance_anchor_price: float | None
+    resistance_anchor_quality: str | None
+    invalidation_available: bool
+    volume_state: VolumeState
+    catalyst_kind: CatalystKind
+    session_state: str
+    limitations: tuple[str, ...]
+    provider_provenance: tuple[str, ...]
+    captured_at_utc: str
+    captured_at_israel: str
+    market_date_et: str
+    market_session: str
 
 
 @dataclass(frozen=True)
@@ -89,6 +125,11 @@ class DailyAttentionResult:
     portfolio_result: PortfolioAnalysisResult | None
     limitations: tuple[str, ...] = field(default_factory=tuple)
     advisory_note: str = "Research context, not an instruction to trade."
+    symbol_states: tuple[DailyAttentionSymbolState, ...] = field(default_factory=tuple)
+    captured_at_utc: str = "unavailable"
+    captured_at_israel: str = "unavailable"
+    market_date_et: str = "unavailable"
+    market_session: str = "unavailable"
 
 
 class DailyAttentionScopeError(ValueError):
@@ -244,10 +285,13 @@ def _analyze_daily_attention(
     """Run PI-1 once, reuse held analyses, and analyze enabled non-held symbols."""
 
     clean_question = " ".join(question.split())
+    captured_at_utc, captured_at_israel, market_date_et, market_session = (
+        _capture_metadata(now)
+    )
     try:
         enabled_watchlists = load_daily_attention_config(symbols_config_path)
     except DailyAttentionScopeError as exc:
-        return _unavailable_result(clean_question, str(exc))
+        return _unavailable_result(clean_question, str(exc), now=now)
 
     portfolio_result = analyze_portfolio_with_router(
         PortfolioAnalysisRequest(
@@ -266,6 +310,7 @@ def _analyze_daily_attention(
             "portfolio-first Daily Attention scope cannot be resolved.",
             portfolio_result=portfolio_result,
             limitations=portfolio_result.limitations,
+            now=now,
         )
 
     try:
@@ -279,6 +324,7 @@ def _analyze_daily_attention(
             str(exc),
             portfolio_result=portfolio_result,
             limitations=portfolio_result.limitations,
+            now=now,
         )
 
     assessments = {
@@ -315,6 +361,16 @@ def _analyze_daily_attention(
         trade_intel,
         now=now,
     )
+    symbol_states = _build_symbol_states(
+        scope,
+        analyses,
+        trade_intel,
+        items,
+        captured_at_utc=captured_at_utc,
+        captured_at_israel=captured_at_israel,
+        market_date_et=market_date_et,
+        market_session=market_session,
+    )
     limitations = _dedupe(
         portfolio_result.limitations
         + _scope_coverage_limitations(scope, analyses)
@@ -326,6 +382,11 @@ def _analyze_daily_attention(
         items=items,
         portfolio_result=portfolio_result,
         limitations=limitations,
+        symbol_states=symbol_states,
+        captured_at_utc=captured_at_utc,
+        captured_at_israel=captured_at_israel,
+        market_date_et=market_date_et,
+        market_session=market_session,
     )
 
 
@@ -473,6 +534,200 @@ def _build_attention_items(
             )
 
     return tuple(items)
+
+
+def _build_symbol_states(
+    scope: DailyAttentionScope,
+    analyses: dict[str, AnalysisResult],
+    trade_intel: dict[str, TradeIntelResult],
+    items: tuple[DailyAttentionItem, ...],
+    *,
+    captured_at_utc: str,
+    captured_at_israel: str,
+    market_date_et: str,
+    market_session: str,
+) -> tuple[DailyAttentionSymbolState, ...]:
+    states: list[DailyAttentionSymbolState] = []
+    for scoped_symbol in scope.symbols:
+        symbol = scoped_symbol.symbol
+        analysis = analyses.get(symbol)
+        trade = trade_intel.get(symbol)
+        lane = _primary_symbol_lane(items, symbol)
+        symbol_limitations = _symbol_limitations(items, symbol)
+        if analysis is None or trade is None:
+            states.append(
+                DailyAttentionSymbolState(
+                    symbol=symbol,
+                    sources=scoped_symbol.sources,
+                    attention_lane=lane or AttentionLane.DATA_LIMITED,
+                    setup_kind=SetupKind.NONE,
+                    setup_status=SetupStatus.UNAVAILABLE,
+                    confidence_score=None,
+                    confidence_band="unavailable",
+                    confidence_caps=(),
+                    support_anchor_price=None,
+                    support_anchor_quality=None,
+                    resistance_anchor_price=None,
+                    resistance_anchor_quality=None,
+                    invalidation_available=False,
+                    volume_state=VolumeState.UNAVAILABLE,
+                    catalyst_kind=CatalystKind.UNAVAILABLE,
+                    session_state="unavailable",
+                    limitations=_dedupe(
+                        symbol_limitations
+                        + (
+                            "Daily Attention could not assemble structured MV-TIC state for this symbol.",
+                        )
+                    ),
+                    provider_provenance=_provider_provenance(analysis),
+                    captured_at_utc=captured_at_utc,
+                    captured_at_israel=captured_at_israel,
+                    market_date_et=market_date_et,
+                    market_session=market_session,
+                )
+            )
+            continue
+
+        states.append(
+            DailyAttentionSymbolState(
+                symbol=symbol,
+                sources=scoped_symbol.sources,
+                attention_lane=lane or AttentionLane.DATA_LIMITED,
+                setup_kind=trade.setup.kind,
+                setup_status=trade.setup.status,
+                confidence_score=trade.confidence.final_score,
+                confidence_band=trade.confidence.band,
+                confidence_caps=_confidence_caps_for_state(trade),
+                support_anchor_price=_anchor_price(trade.support_anchor),
+                support_anchor_quality=_anchor_quality(trade.support_anchor),
+                resistance_anchor_price=_anchor_price(trade.resistance_anchor),
+                resistance_anchor_quality=_anchor_quality(trade.resistance_anchor),
+                invalidation_available=trade.invalidation.anchor_price is not None,
+                volume_state=trade.volume_confirmation.state,
+                catalyst_kind=trade.catalyst.kind,
+                session_state=trade.session_context.current_session or "unavailable",
+                limitations=_dedupe(symbol_limitations + trade.limitations),
+                provider_provenance=_provider_provenance(analysis),
+                captured_at_utc=captured_at_utc,
+                captured_at_israel=captured_at_israel,
+                market_date_et=market_date_et,
+                market_session=market_session,
+            )
+        )
+    return tuple(states)
+
+
+def _primary_symbol_lane(
+    items: tuple[DailyAttentionItem, ...],
+    symbol: str,
+) -> AttentionLane | None:
+    lanes = tuple(
+        item.attention_lane
+        for item in items
+        if item.symbol == symbol
+    )
+    for lane in (
+        AttentionLane.DATA_LIMITED,
+        AttentionLane.PORTFOLIO_ATTENTION,
+        AttentionLane.FAILED_SETUP,
+        AttentionLane.NEAR_CONFIRMATION,
+        AttentionLane.DEVELOPING_SETUP,
+    ):
+        if lane in lanes:
+            return lane
+    return None
+
+
+def _symbol_limitations(
+    items: tuple[DailyAttentionItem, ...],
+    symbol: str,
+) -> tuple[str, ...]:
+    return _dedupe(
+        tuple(
+            limitation
+            for item in items
+            if item.symbol == symbol
+            for limitation in item.limitations
+        )
+    )
+
+
+def _confidence_caps_for_state(trade: TradeIntelResult) -> tuple[str, ...]:
+    analysis_caps = tuple(f"analysis:{cap}" for cap in trade.analysis_confidence_caps)
+    trade_caps = tuple(
+        f"mv_tic:{cap.maximum_score}:{cap.reason}"
+        for cap in trade.confidence.caps_applied
+    )
+    return _dedupe(analysis_caps + trade_caps)
+
+
+def _anchor_price(anchor: LevelAnchor | None) -> float | None:
+    return None if anchor is None else anchor.price
+
+
+def _anchor_quality(anchor: LevelAnchor | None) -> str | None:
+    return None if anchor is None else anchor.quality_band.value
+
+
+def _provider_provenance(analysis: AnalysisResult | None) -> tuple[str, ...]:
+    if analysis is None:
+        return ()
+    entries = tuple(
+        _provenance_entry(
+            entry.provider,
+            entry.capability.value,
+            entry.freshness.value,
+            entry.cached,
+            entry.fallback_chain,
+        )
+        for entry in analysis.provenance
+    )
+    if entries:
+        return entries
+    status = analysis.data_status
+    provider_results = (
+        status.price,
+        status.candles,
+        status.news,
+    )
+    return tuple(
+        _provenance_entry(
+            result.provider,
+            result.capability.value,
+            result.freshness.value,
+            result.cached,
+            result.fallback_chain,
+        )
+        for result in provider_results
+        if result is not None
+    )
+
+
+def _provenance_entry(
+    provider: str,
+    capability: str,
+    freshness: str,
+    cached: bool,
+    fallback_chain: tuple[str, ...],
+) -> str:
+    parts = [capability, provider, freshness]
+    if cached:
+        parts.append("cached")
+    if fallback_chain:
+        parts.append("fallback=" + ">".join(fallback_chain))
+    return ":".join(parts)
+
+
+def _capture_metadata(now: datetime | None) -> tuple[str, str, str, str]:
+    session = current_market_session(now)
+    captured_utc = session.current_time_et.astimezone(UTC)
+    captured_israel = to_israel(captured_utc)
+    return (
+        captured_utc.isoformat().replace("+00:00", "Z"),
+        captured_israel.isoformat(),
+        session.current_time_et.date().isoformat(),
+        session.session.value,
+    )
 
 
 def _setup_lane(status: SetupStatus) -> AttentionLane | None:
@@ -891,7 +1146,11 @@ def _unavailable_result(
     *,
     portfolio_result: PortfolioAnalysisResult | None = None,
     limitations: tuple[str, ...] = (),
+    now: datetime | None = None,
 ) -> DailyAttentionResult:
+    captured_at_utc, captured_at_israel, market_date_et, market_session = (
+        _capture_metadata(now)
+    )
     return DailyAttentionResult(
         question=question,
         available=False,
@@ -899,6 +1158,10 @@ def _unavailable_result(
         items=(),
         portfolio_result=portfolio_result,
         limitations=_dedupe((reason,) + limitations),
+        captured_at_utc=captured_at_utc,
+        captured_at_israel=captured_at_israel,
+        market_date_et=market_date_et,
+        market_session=market_session,
     )
 
 
