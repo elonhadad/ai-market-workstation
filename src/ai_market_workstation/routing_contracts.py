@@ -19,6 +19,7 @@ class QuestionCategory(str, Enum):
     RAW_POSITIONS = "raw_positions"
     PORTFOLIO_CURRENT_STATE = "portfolio_current_state"
     DAILY_ATTENTION = "daily_attention"
+    DAILY_STATE = "daily_state"
     PI2_CHANGE_HISTORY = "pi2_change_history"
     PI3_TREND = "pi3_trend"
     PI3_WEEKLY_SUMMARY = "pi3_weekly_summary"
@@ -36,6 +37,7 @@ class RoutingOwner(str, Enum):
     POSITIONS = "positions"
     PI1 = "pi1"
     DAILY_ATTENTION = "daily_attention"
+    DAILY_STATE = "daily_state"
     PI2 = "pi2"
     PI3 = "pi3"
     SESSION = "session"
@@ -51,6 +53,7 @@ class RoutingDestination(str, Enum):
     RAW_POSITIONS = "raw_positions"
     PI1_CURRENT_STATE = "pi1_current_state"
     DAILY_ATTENTION = "daily_attention"
+    DAILY_STATE = "daily_state"
     PI2_CHANGE_HISTORY = "pi2_change_history"
     PI3_TREND = "pi3_trend"
     PI3_WEEKLY_SUMMARY = "pi3_weekly_summary"
@@ -133,6 +136,12 @@ ROUTING_CONTRACTS = (
         RoutingOwner.DAILY_ATTENTION,
         RoutingDestination.DAILY_ATTENTION,
         "Current bounded attention across holdings and explicitly enabled local watchlists.",
+    ),
+    RoutingContract(
+        QuestionCategory.DAILY_STATE,
+        RoutingOwner.DAILY_STATE,
+        RoutingDestination.DAILY_STATE,
+        "Local Daily Attention state transition questions over stored Daily State snapshots.",
     ),
     RoutingContract(
         QuestionCategory.PI2_CHANGE_HISTORY,
@@ -305,6 +314,35 @@ _DAILY_ATTENTION_HINTS = (
     "holding deserves attention first",
     "position deserves attention first",
 )
+_DAILY_STATE_HINTS = (
+    "what changed",
+    "what changed?",
+    "what changed since yesterday",
+    "what got stronger",
+    "what got weaker",
+    "what failed",
+    "what revived",
+    "what became data-limited",
+    "what became data limited",
+    "what should i recheck",
+    "why should i care today",
+)
+_PORTFOLIO_HISTORY_OWNERSHIP_HINTS = (
+    "portfolio",
+    "holding",
+    "holdings",
+    "position",
+    "positions",
+    "rank",
+    "ranking",
+    "pnl",
+    "p&l",
+    "profit",
+    "loss",
+    "broker",
+    "allocation",
+    "concentration",
+)
 _PI3_HEALTH_HINTS = (
     "portfolio health",
     "health of my portfolio",
@@ -435,6 +473,7 @@ def resolve_routing_contract(
         normalized_query,
         _DAILY_ATTENTION_HINTS,
     )
+    daily_state_requested = _looks_like_daily_state_question(normalized_query)
 
     if comparison_requested:
         if symbol_count < 2:
@@ -466,21 +505,6 @@ def resolve_routing_contract(
             normalized_query,
             normalized_symbols,
             "Explicit session language has session-workflow ownership.",
-        )
-
-    if daily_attention_requested:
-        if symbol_count:
-            return _resolution(
-                QuestionCategory.UNKNOWN,
-                normalized_query,
-                normalized_symbols,
-                "Daily Attention uses the bounded portfolio and enabled-watchlist scope, not explicit symbols.",
-            )
-        return _resolution(
-            QuestionCategory.DAILY_ATTENTION,
-            normalized_query,
-            normalized_symbols,
-            "Explicit current Daily Attention language has bounded orchestration ownership.",
         )
 
     pi3_specific_matches = tuple(
@@ -525,6 +549,36 @@ def resolve_routing_contract(
             normalized_query,
             normalized_symbols,
             "Explicit multi-snapshot or trend language has PI-3 ownership.",
+        )
+
+    if daily_state_requested:
+        if symbol_count:
+            return _resolution(
+                QuestionCategory.UNKNOWN,
+                normalized_query,
+                normalized_symbols,
+                "Daily State uses the bounded portfolio and enabled-watchlist scope, not explicit symbols.",
+            )
+        return _resolution(
+            QuestionCategory.DAILY_STATE,
+            normalized_query,
+            normalized_symbols,
+            "Setup-state transition language has Daily State ownership.",
+        )
+
+    if daily_attention_requested:
+        if symbol_count:
+            return _resolution(
+                QuestionCategory.UNKNOWN,
+                normalized_query,
+                normalized_symbols,
+                "Daily Attention uses the bounded portfolio and enabled-watchlist scope, not explicit symbols.",
+            )
+        return _resolution(
+            QuestionCategory.DAILY_ATTENTION,
+            normalized_query,
+            normalized_symbols,
+            "Explicit current Daily Attention language has bounded orchestration ownership.",
         )
 
     if history_requested:
@@ -621,6 +675,16 @@ def _normalize_symbols(symbols: tuple[str, ...]) -> tuple[str, ...]:
 
 def _contains_any(query: str, hints: tuple[str, ...]) -> bool:
     return any(hint in query for hint in hints)
+
+
+def _looks_like_daily_state_question(query: str) -> bool:
+    if not _contains_any(query, _DAILY_STATE_HINTS):
+        return False
+    if _contains_any(query, _PORTFOLIO_HISTORY_OWNERSHIP_HINTS):
+        return False
+    if "since last review" in query or "since my last review" in query:
+        return False
+    return True
 
 
 def has_temporal_routing_signal(query: str) -> bool:

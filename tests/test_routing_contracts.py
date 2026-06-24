@@ -69,6 +69,10 @@ class RoutingContractRegistryTests(unittest.TestCase):
                 RoutingOwner.DAILY_ATTENTION,
                 RoutingDestination.DAILY_ATTENTION,
             ),
+            QuestionCategory.DAILY_STATE: (
+                RoutingOwner.DAILY_STATE,
+                RoutingDestination.DAILY_STATE,
+            ),
             QuestionCategory.PI2_CHANGE_HISTORY: (
                 RoutingOwner.PI2,
                 RoutingDestination.PI2_CHANGE_HISTORY,
@@ -217,6 +221,51 @@ class RoutingContractResolutionTests(unittest.TestCase):
                 QuestionCategory.DAILY_ATTENTION,
             ),
             (
+                "What changed?",
+                (),
+                QuestionCategory.DAILY_STATE,
+            ),
+            (
+                "What changed since yesterday?",
+                (),
+                QuestionCategory.DAILY_STATE,
+            ),
+            (
+                "What got stronger?",
+                (),
+                QuestionCategory.DAILY_STATE,
+            ),
+            (
+                "What got weaker?",
+                (),
+                QuestionCategory.DAILY_STATE,
+            ),
+            (
+                "What failed?",
+                (),
+                QuestionCategory.DAILY_STATE,
+            ),
+            (
+                "What revived?",
+                (),
+                QuestionCategory.DAILY_STATE,
+            ),
+            (
+                "What became data-limited?",
+                (),
+                QuestionCategory.DAILY_STATE,
+            ),
+            (
+                "What should I recheck?",
+                (),
+                QuestionCategory.DAILY_STATE,
+            ),
+            (
+                "Why should I care today?",
+                (),
+                QuestionCategory.DAILY_STATE,
+            ),
+            (
                 "What is near confirmation?",
                 (),
                 QuestionCategory.DAILY_ATTENTION,
@@ -318,6 +367,44 @@ class RoutingContractResolutionTests(unittest.TestCase):
                 )
                 self.assertFalse(resolution.fail_closed)
 
+    def test_daily_state_transition_questions_have_local_state_ownership(self) -> None:
+        cases = (
+            "What changed?",
+            "What changed since yesterday?",
+            "What got stronger?",
+            "What got weaker?",
+            "What failed?",
+            "What revived?",
+            "What became data-limited?",
+            "What should I recheck?",
+            "Why should I care today?",
+        )
+
+        for query in cases:
+            with self.subTest(query=query):
+                resolution = resolve_routing_contract(query)
+                self.assertIs(
+                    resolution.contract.category,
+                    QuestionCategory.DAILY_STATE,
+                )
+                self.assertFalse(resolution.fail_closed)
+
+    def test_portfolio_history_questions_keep_pi2_ownership(self) -> None:
+        cases = (
+            "What changed in my portfolio since yesterday?",
+            "What changed in my holdings since yesterday?",
+            "What changed in PnL since yesterday?",
+            "Has RGTI moved up in risk ranking?",
+        )
+
+        for query in cases:
+            with self.subTest(query=query):
+                resolution = resolve_routing_contract(query)
+                self.assertIs(
+                    resolution.contract.category,
+                    QuestionCategory.PI2_CHANGE_HISTORY,
+                )
+
     def test_specific_session_and_pi3_ownership_wins_over_generic_change_words(self) -> None:
         cases = (
             (
@@ -356,7 +443,6 @@ class RoutingContractResolutionTests(unittest.TestCase):
 
     def test_point_in_time_change_questions_have_pi2_ownership(self) -> None:
         cases = (
-            "What changed since yesterday?",
             "What changed since my last review?",
             "What got worse?",
             "What improved?",

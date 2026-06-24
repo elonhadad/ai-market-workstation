@@ -93,6 +93,36 @@ class McpQuestionRoutingTests(unittest.TestCase):
         self.assertEqual(tool_names, tuple(mcp_server.TOOL_NAMES_IN_ORDER))
         self.assertEqual(len(tool_names), 12)
 
+    def test_mcp_ask_market_reaches_daily_state(self) -> None:
+        cases = (
+            ("What changed?", "no prior Daily State snapshot exists"),
+            ("What became data-limited?", "Daily State compared current Daily Attention"),
+        )
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            for question, marker in cases:
+                with self.subTest(question=question):
+                    runner = InProcessCliRunner(root)
+                    with patch.dict(os.environ, {"MARKET_PROVIDERS": "mock"}):
+                        result = mcp_server.ask_market(question, runner=runner)
+                    self.assertFalse(result.is_error)
+                    self.assertTrue(result.text.startswith("Answer: "))
+                    self.assertIn("Daily State", result.text)
+                    self.assertIn(marker, result.text)
+                    self.assertNotIn("--force-portfolio", runner.commands[0])
+
+    def test_mcp_tools_list_does_not_add_daily_state_tool(self) -> None:
+        response = mcp_server.handle_message(
+            {"jsonrpc": "2.0", "id": 8, "method": "tools/list"}
+        )
+
+        tool_names = tuple(
+            tool["name"] for tool in response["result"]["tools"]
+        )
+        self.assertNotIn("daily_state", tool_names)
+        self.assertNotIn("daily_state_briefing", tool_names)
+
 
 def _write_history(db_path: Path) -> None:
     store = PortfolioHistoryStore(db_path)

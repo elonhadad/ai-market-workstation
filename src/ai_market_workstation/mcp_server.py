@@ -144,9 +144,9 @@ def tool_definitions() -> list[JSON]:
             "description": (
                 "Ask the local AI Market Workstation a read-only market question. "
                 "Uses the completed question-aware ask flow for symbol analysis, MV-TIC, "
-                "multi-symbol comparison, portfolio current state, stored-history change, "
-                "PI-3 trend/review/health/recurrence, and session questions. The result is "
-                "the engine output and must remain the source of truth."
+                "multi-symbol comparison, portfolio current state, Daily State transitions, "
+                "stored-history change, PI-3 trend/review/health/recurrence, and session "
+                "questions. The result is the engine output and must remain the source of truth."
             ),
             "inputSchema": {
                 "type": "object",
@@ -172,9 +172,10 @@ def tool_definitions() -> list[JSON]:
             "description": (
                 "Run a read-only portfolio question through the same completed question-aware "
                 "workstation ask flow as ask_market. Current-state questions reach PI-1; "
-                "historical change reaches PI-2; trend, review, health, recurrence, and weekly "
-                "questions reach PI-3; premarket, after-hours, and extended-hours questions "
-                "reach the session workflow."
+                "Daily State transition questions reach local Daily State snapshots; historical "
+                "portfolio/ranking/PnL change reaches PI-2; trend, review, health, recurrence, "
+                "and weekly questions reach PI-3; premarket, after-hours, and extended-hours "
+                "questions reach the session workflow."
             ),
             "inputSchema": {
                 "type": "object",

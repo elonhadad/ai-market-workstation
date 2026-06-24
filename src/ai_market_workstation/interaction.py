@@ -22,6 +22,12 @@ from ai_market_workstation.daily_attention import (
     analyze_daily_attention,
     format_daily_attention,
 )
+from ai_market_workstation.daily_state import (
+    DailyStateBaseline,
+    DailyStateResult,
+    analyze_daily_state,
+    format_daily_state,
+)
 from ai_market_workstation.market_session import format_israel_time
 from ai_market_workstation.models import (
     AnalysisMode,
@@ -52,6 +58,10 @@ from ai_market_workstation.safety import assert_safe_response
 from ai_market_workstation.storage.portfolio_history import (
     DEFAULT_PORTFOLIO_HISTORY_DB,
 )
+from ai_market_workstation.storage.daily_state import (
+    DEFAULT_DAILY_STATE_DB,
+    DailyStateStore,
+)
 from ai_market_workstation.symbol_comparison import (
     SymbolComparisonItem,
     SymbolComparisonResult,
@@ -73,6 +83,7 @@ class InteractionIntent(str, Enum):
     POSITIONS = "positions"
     PORTFOLIO_ANALYSIS = "portfolio_analysis"
     DAILY_ATTENTION = "daily_attention"
+    DAILY_STATE = "daily_state"
     PORTFOLIO_HISTORY = "portfolio_history"
     PORTFOLIO_TREND = "portfolio_trend"
     PORTFOLIO_WEEKLY_SUMMARY = "portfolio_weekly_summary"
@@ -107,6 +118,7 @@ class InteractionResult:
     comparison_result: SymbolComparisonResult | None = None
     temporal_result: PortfolioTemporalResult | None = None
     daily_attention_result: DailyAttentionResult | None = None
+    daily_state_result: DailyStateResult | None = None
 
 
 _TOKEN_RE = re.compile(r"\b[A-Za-z][A-Za-z0-9.]{0,5}\b")
@@ -290,6 +302,16 @@ def route_query(
             reason=routing_resolution.reason,
             routing_destination=RoutingDestination.DAILY_ATTENTION,
         )
+    if routing_resolution.contract.destination is RoutingDestination.DAILY_STATE:
+        return InteractionPlan(
+            query=clean_query,
+            intent=InteractionIntent.DAILY_STATE,
+            symbols=(),
+            mode=AnalysisMode.DEEP,
+            engine_paths=(_daily_state_engine_path(),),
+            reason=routing_resolution.reason,
+            routing_destination=RoutingDestination.DAILY_STATE,
+        )
     if routing_resolution.fail_closed and has_temporal_routing_signal(clean_query):
         return InteractionPlan(
             query=clean_query,
@@ -396,6 +418,7 @@ def run_interaction(
     context_symbols: tuple[str, ...] = (),
     force_portfolio: bool = False,
     history_db_path: str | Path = DEFAULT_PORTFOLIO_HISTORY_DB,
+    daily_state_db_path: str | Path = DEFAULT_DAILY_STATE_DB,
     portfolio_scope_id: str = DEFAULT_PORTFOLIO_SCOPE_ID,
     symbols_config_path: str | Path = "config/symbols.yaml",
 ) -> InteractionResult:
@@ -474,6 +497,32 @@ def run_interaction(
             output=output,
             portfolio_result=daily_attention_result.portfolio_result,
             daily_attention_result=daily_attention_result,
+        )
+
+    if plan.intent is InteractionIntent.DAILY_STATE:
+        router = (
+            build_mock_router(degraded=degraded)
+            if providers == "mock"
+            else build_configured_router(config_path, degraded=degraded)
+        )
+        repository = DailyStateStore(daily_state_db_path)
+        repository.initialize_database()
+        daily_state_result = analyze_daily_state(
+            plan.query,
+            router,
+            repository=repository,
+            baseline=_daily_state_baseline(plan.query.lower()),
+            persist_current=True,
+        )
+        output = format_concise_response(
+            format_daily_state(daily_state_result),
+            ConciseResponseKind.DAILY_STATE,
+        )
+        assert_safe_response({"Daily State": output})
+        return InteractionResult(
+            plan=plan,
+            output=output,
+            daily_state_result=daily_state_result,
         )
 
     if plan.intent is InteractionIntent.PORTFOLIO_ANALYSIS:
@@ -784,6 +833,14 @@ def _portfolio_history_baseline(
     return PortfolioComparisonBaseline.PREVIOUS
 
 
+def _daily_state_baseline(lowered_query: str) -> DailyStateBaseline:
+    if "yesterday" in lowered_query:
+        return "yesterday"
+    if "last review" in lowered_query:
+        return "last_review"
+    return "previous"
+
+
 def _temporal_concise_kind(
     intent: InteractionIntent,
 ) -> ConciseResponseKind:
@@ -895,6 +952,18 @@ def _daily_attention_engine_path() -> str:
         "reuse held AnalysisResult objects -> analyze_with_router for enabled non-held symbols -> "
         "analyze_trade_intel_from_analysis -> daily_attention.format_daily_attention -> "
         "concise_response.format_concise_response -> safety.assert_safe_response"
+    )
+
+
+def _daily_state_engine_path() -> str:
+    return (
+        "interaction.route_query -> routing_contracts.resolve_routing_contract -> "
+        "daily_state.analyze_daily_state -> daily_attention.analyze_daily_attention -> "
+        "daily_state.build_daily_state_snapshot_from_attention -> "
+        "DailyStateStore.insert_snapshot(local SQLite only) -> "
+        "DailyStateStore baseline lookup -> daily_state.compare_daily_state_snapshots -> "
+        "daily_state.format_daily_state -> concise_response.format_concise_response -> "
+        "safety.assert_safe_response"
     )
 
 

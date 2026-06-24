@@ -33,7 +33,7 @@ class TemporalRoutingClassificationTests(unittest.TestCase):
     def test_pi2_baselines_are_deterministic(self) -> None:
         cases = (
             (
-                "What changed since yesterday?",
+                "What changed in my portfolio since yesterday?",
                 PortfolioComparisonBaseline.YESTERDAY,
             ),
             (
@@ -139,7 +139,7 @@ class TemporalRoutingExecutionTests(unittest.TestCase):
             _write_history(db_path)
             cases = (
                 (
-                    "What changed since yesterday?",
+                    "What changed in my portfolio since yesterday?",
                     "Comparison summary",
                     RoutingDestination.PI2_CHANGE_HISTORY,
                 ),
@@ -245,7 +245,7 @@ class TemporalRoutingExecutionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmpdir:
             db_path = Path(tmpdir) / "missing.sqlite"
             result = run_interaction(
-                "What changed since yesterday?",
+                "What changed in my portfolio since yesterday?",
                 history_db_path=db_path,
             )
             exists_after = db_path.exists()

@@ -81,6 +81,21 @@ class CliQuestionRoutingTests(unittest.TestCase):
                 "daily_attention.analyze_daily_attention",
                 "Developing Setup",
             ),
+            (
+                "What got stronger?",
+                "daily_state.analyze_daily_state",
+                "Daily State",
+            ),
+            (
+                "What failed?",
+                "daily_state.analyze_daily_state",
+                "Daily State",
+            ),
+            (
+                "What should I recheck?",
+                "daily_state.analyze_daily_state",
+                "Daily State",
+            ),
         )
 
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -97,6 +112,23 @@ class CliQuestionRoutingTests(unittest.TestCase):
                         self.assertIn("\n\nLimitations:", output)
                         self.assertIn(engine_marker, output)
                         self.assertIn(answer_marker.lower(), output.lower())
+
+    def test_daily_state_missing_baseline_and_second_run_compare_through_cli(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            with contextlib.chdir(root):
+                first_exit, first_output = _run_ask("What got stronger?")
+                second_exit, second_output = _run_ask("What got stronger?")
+
+        self.assertEqual(first_exit, 0)
+        self.assertIn("daily_state.analyze_daily_state", first_output)
+        self.assertIn("no prior Daily State snapshot exists", first_output)
+        self.assertIn("baseline_unavailable", first_output)
+
+        self.assertEqual(second_exit, 0)
+        self.assertIn("daily_state.analyze_daily_state", second_output)
+        self.assertIn("Daily State compared current Daily Attention", second_output)
+        self.assertNotIn("baseline_unavailable", second_output)
 
 
 def _run_ask(question: str) -> tuple[int, str]:

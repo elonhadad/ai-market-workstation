@@ -17,6 +17,7 @@ class ConciseResponseKind(str, Enum):
     PI1 = "pi1"
     SESSION = "session"
     DAILY_ATTENTION = "daily_attention"
+    DAILY_STATE = "daily_state"
     PI2 = "pi2"
     PI3_TREND = "pi3_trend"
     PI3_WEEKLY_SUMMARY = "pi3_weekly_summary"
@@ -54,6 +55,12 @@ _POLICIES = {
         advisory_sections=("Advisory note",),
     ),
     ConciseResponseKind.DAILY_ATTENTION: _ResponsePolicy(
+        answer_sections=("Answer",),
+        confidence_sections=("Confidence",),
+        limitation_sections=("Limitations",),
+        advisory_sections=("Advisory",),
+    ),
+    ConciseResponseKind.DAILY_STATE: _ResponsePolicy(
         answer_sections=("Answer",),
         confidence_sections=("Confidence",),
         limitation_sections=("Limitations",),

@@ -225,8 +225,28 @@ class InteractionRoutingTests(unittest.TestCase):
                 self.assertEqual(plan.intent, InteractionIntent.DAILY_ATTENTION)
                 self.assertEqual(plan.symbols, ())
 
+    def test_daily_state_transition_questions_route_to_daily_state(self) -> None:
+        cases = (
+            "What changed?",
+            "What changed since yesterday?",
+            "What got stronger?",
+            "What got weaker?",
+            "What failed?",
+            "What revived?",
+            "What became data-limited?",
+            "What should I recheck?",
+            "Why should I care today?",
+        )
+
+        for query in cases:
+            with self.subTest(query=query):
+                plan = route_query(query)
+                self.assertEqual(plan.intent, InteractionIntent.DAILY_STATE)
+                self.assertEqual(plan.symbols, ())
+                self.assertIn("daily_state.analyze_daily_state", plan.engine_paths[0])
+
     def test_portfolio_change_prompt_routes_to_portfolio_history(self) -> None:
-        plan = route_query("What changed since yesterday?")
+        plan = route_query("What changed in my portfolio since yesterday?")
 
         self.assertEqual(plan.intent, InteractionIntent.PORTFOLIO_HISTORY)
         self.assertEqual(plan.symbols, ())
@@ -437,6 +457,46 @@ class InteractionExecutionTests(unittest.TestCase):
         self.assertEqual(result.plan.intent, InteractionIntent.DAILY_ATTENTION)
         self.assertIsNotNone(result.daily_attention_result)
         validate_advisory_text(result.output)
+
+    def test_daily_state_missing_baseline_fails_closed(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            result = run_interaction(
+                "What got stronger?",
+                providers="mock",
+                daily_state_db_path=Path(tmpdir) / "daily_state.sqlite",
+            )
+
+        self.assertEqual(result.plan.intent, InteractionIntent.DAILY_STATE)
+        self.assertIsNotNone(result.daily_state_result)
+        self.assertFalse(result.daily_state_result.available)
+        self.assertIn("no prior Daily State snapshot exists", result.output)
+        self.assertIn("baseline_unavailable", result.output)
+        self.assertIn("DailyStateStore.insert_snapshot", result.plan.engine_paths[0])
+        validate_advisory_text(result.output)
+
+    def test_daily_state_second_run_compares_against_prior_snapshot(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "daily_state.sqlite"
+            first = run_interaction(
+                "What changed?",
+                providers="mock",
+                daily_state_db_path=db_path,
+            )
+            second = run_interaction(
+                "What changed?",
+                providers="mock",
+                daily_state_db_path=db_path,
+            )
+
+        self.assertEqual(first.plan.intent, InteractionIntent.DAILY_STATE)
+        self.assertEqual(second.plan.intent, InteractionIntent.DAILY_STATE)
+        self.assertIsNotNone(first.daily_state_result)
+        self.assertIsNotNone(second.daily_state_result)
+        self.assertFalse(first.daily_state_result.available)
+        self.assertTrue(second.daily_state_result.available)
+        self.assertIsNotNone(second.daily_state_result.baseline_snapshot)
+        self.assertNotIn("baseline_unavailable", second.output)
+        self.assertIn("Daily State compared current Daily Attention", second.output)
 
     def test_premarket_portfolio_request_uses_session_output(self) -> None:
         result = run_interaction("How does the premarket look for my portfolio?", providers="mock")
