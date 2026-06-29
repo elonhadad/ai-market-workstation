@@ -97,6 +97,10 @@ class McpQuestionRoutingTests(unittest.TestCase):
         cases = (
             ("What changed?", "no prior Daily State snapshot exists"),
             ("What became data-limited?", "No newly data-limited symbols detected."),
+            (
+                "What is no longer data-limited?",
+                "No symbols are newly less data-limited.",
+            ),
         )
 
         with tempfile.TemporaryDirectory() as tmpdir:

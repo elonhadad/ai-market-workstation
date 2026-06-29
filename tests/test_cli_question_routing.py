@@ -96,6 +96,11 @@ class CliQuestionRoutingTests(unittest.TestCase):
                 "daily_state.analyze_daily_state",
                 "Daily State",
             ),
+            (
+                "What is no longer data-limited?",
+                "daily_state.analyze_daily_state",
+                "No symbols are newly less data-limited.",
+            ),
         )
 
         with tempfile.TemporaryDirectory() as tmpdir:

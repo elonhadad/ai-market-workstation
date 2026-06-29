@@ -327,6 +327,14 @@ _DAILY_STATE_HINTS = (
     "what should i recheck",
     "why should i care today",
 )
+_DAILY_STATE_NO_LONGER_DATA_LIMITED_HINTS = (
+    "no longer data-limited",
+    "no longer data limited",
+    "less data-limited",
+    "less data limited",
+    "recovered from being data-limited",
+    "recovered from being data limited",
+)
 _PORTFOLIO_HISTORY_OWNERSHIP_HINTS = (
     "portfolio",
     "holding",
@@ -678,6 +686,8 @@ def _contains_any(query: str, hints: tuple[str, ...]) -> bool:
 
 
 def _looks_like_daily_state_question(query: str) -> bool:
+    if _contains_any(query, _DAILY_STATE_NO_LONGER_DATA_LIMITED_HINTS):
+        return True
     if not _contains_any(query, _DAILY_STATE_HINTS):
         return False
     if _contains_any(query, _PORTFOLIO_HISTORY_OWNERSHIP_HINTS):

@@ -256,6 +256,16 @@ class RoutingContractResolutionTests(unittest.TestCase):
                 QuestionCategory.DAILY_STATE,
             ),
             (
+                "What is no longer data-limited?",
+                (),
+                QuestionCategory.DAILY_STATE,
+            ),
+            (
+                "Which holdings are no longer data-limited?",
+                (),
+                QuestionCategory.DAILY_STATE,
+            ),
+            (
                 "What should I recheck?",
                 (),
                 QuestionCategory.DAILY_STATE,
@@ -376,6 +386,12 @@ class RoutingContractResolutionTests(unittest.TestCase):
             "What failed?",
             "What revived?",
             "What became data-limited?",
+            "What is no longer data-limited?",
+            "Which symbols are no longer data-limited?",
+            "Which holdings are no longer data-limited?",
+            "Which positions are no longer data-limited?",
+            "What became less data-limited?",
+            "Which symbols recovered from being data-limited?",
             "What should I recheck?",
             "Why should I care today?",
         )
