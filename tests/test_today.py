@@ -252,7 +252,7 @@ class TodayCockpitTests(unittest.TestCase):
 
         self.assertTrue(output.startswith("Answer: Using Today state from 2 minutes ago."))
 
-    def test_followup_why_symbol_first_uses_cached_top_priority_only(self) -> None:
+    def test_followup_why_top_rank_first_explains_rank_one(self) -> None:
         output = format_today_follow_up(
             _today_result(),
             "Why DRAM first?",
@@ -260,13 +260,34 @@ class TodayCockpitTests(unittest.TestCase):
         )
 
         self.assertTrue(output.startswith("Answer: Using Today state from 0 minutes ago."))
-        self.assertIn("DRAM appears first", output)
+        self.assertIn("DRAM is #1 because it is near confirmation", output)
         self.assertIn("\n\nEvidence: DRAM", output)
         self.assertIn("\n\nConfidence:", output)
         self.assertIn("\n\nLimitations:", output)
         self.assertIn("\n\nAdvisory:", output)
         self.assertNotIn("\n\nTop priorities:", output)
         self.assertNotIn("\n\nChanged since last review:", output)
+
+    def test_followup_why_second_rank_first_names_actual_first(self) -> None:
+        output = format_today_follow_up(
+            _today_result(
+                top_priorities=(
+                    "MNTS — Portfolio attention. Existing portfolio context marks this as attention-worthy. Confidence: 47% - Medium confidence.",
+                    "DRAM — Developing setup. Setup is developing but confirmation is incomplete. Confidence: 58% - Medium confidence.",
+                    "MRVL — Data-limited. Current setup interpretation is data-limited. Confidence: 59% - Medium confidence.",
+                )
+            ),
+            "Why DRAM first?",
+            "Using Today state from 0 minutes ago.",
+        )
+
+        self.assertIn(
+            "DRAM is not first right now; MNTS is #1. DRAM is currently #2 because it is developing setup",
+            output,
+        )
+        self.assertIn("confirmation is incomplete", output)
+        self.assertNotIn("DRAM is #1", output)
+        self.assertNotIn("\n\nTop priorities:", output)
 
     def test_followup_why_unknown_symbol_fails_closed_from_cache(self) -> None:
         output = format_today_follow_up(
@@ -275,7 +296,7 @@ class TodayCockpitTests(unittest.TestCase):
             "Using Today state from 0 minutes ago.",
         )
 
-        self.assertIn("QBTS is not one of the current top Today priorities.", output)
+        self.assertIn("QBTS is not currently in the top Today priorities.", output)
         self.assertIn("Current top Today priorities: DRAM.", output)
         self.assertNotIn("\n\nTop priorities:", output)
 

@@ -548,8 +548,8 @@ def _format_changed_line(transition: DailyStateTransition) -> str:
 
 
 def _why_first_sections(result: TodayResult, symbol: str) -> dict[str, str]:
-    priority = _priority_for_symbol(result, symbol)
-    if priority is None:
+    ranked_priority = _ranked_priority_for_symbol(result, symbol)
+    if ranked_priority is None:
         top = _symbol_list_from_priorities(result.top_priorities)
         evidence = (
             "Current top Today priorities: " + top + "."
@@ -557,16 +557,25 @@ def _why_first_sections(result: TodayResult, symbol: str) -> dict[str, str]:
             else "No current top Today priorities are available from cached state."
         )
         return {
-            "Answer": f"{symbol} is not one of the current top Today priorities.",
+            "Answer": f"{symbol} is not currently in the top Today priorities.",
             "Evidence": evidence,
             "Confidence": _today_text(result.confidence),
             "Limitations": _formatted_limitations(result),
         }
 
+    rank, priority = ranked_priority
+    reason = _priority_reason(symbol, priority)
+    if rank == 1:
+        answer = f"{symbol} is #1 because {reason}"
+    else:
+        first_symbol = _priority_symbol(result.top_priorities[0])
+        answer = (
+            f"{symbol} is not first right now; {first_symbol} is #1. "
+            f"{symbol} is currently #{rank} because {reason}"
+        )
+
     return {
-        "Answer": (
-            f"{symbol} appears first because it is the first cached Today priority."
-        ),
+        "Answer": answer,
         "Evidence": _today_text(priority),
         "Confidence": _today_text(result.confidence),
         "Limitations": _formatted_limitations(result),
@@ -759,18 +768,53 @@ def _why_first_symbol(query: str) -> str:
     return match.group(1).upper() if match else ""
 
 
-def _priority_for_symbol(result: TodayResult, symbol: str) -> str | None:
-    prefix = f"{symbol.upper()} "
-    return next(
-        (
-            priority
-            for priority in result.top_priorities
-            if priority.upper().startswith(prefix)
-            or priority.upper().startswith(f"{symbol.upper()}—")
-            or priority.upper().startswith(f"{symbol.upper()} —")
-        ),
-        None,
+def _ranked_priority_for_symbol(
+    result: TodayResult,
+    symbol: str,
+) -> tuple[int, str] | None:
+    target = symbol.upper()
+    for index, priority in enumerate(result.top_priorities, start=1):
+        if _priority_symbol(priority) == target:
+            return index, priority
+    return None
+
+
+def _priority_symbol(priority: str) -> str:
+    symbol, separator, _ = priority.partition(" — ")
+    if separator:
+        return symbol.strip().upper()
+    return priority.split(" ", 1)[0].strip("—:,. ").upper()
+
+
+def _priority_reason(symbol: str, priority: str) -> str:
+    clean = _today_text(priority)
+    prefix = f"{symbol.upper()} — "
+    if clean.upper().startswith(prefix.upper()):
+        clean = clean[len(prefix):]
+    parts = tuple(
+        part.strip()
+        for part in clean.split(".")
+        if part.strip() and not part.strip().lower().startswith("confidence:")
     )
+    if not parts:
+        return "the cached Today priority evidence points there."
+    reason = "; ".join(_reason_part(part, index) for index, part in enumerate(parts))
+    return _sentence(reason)
+
+
+def _reason_part(value: str, index: int) -> str:
+    lowered = _lower_initial(value)
+    if index == 0 and not lowered.startswith(
+        ("setup ", "current ", "existing ", "confidence ")
+    ):
+        return f"it is {lowered}"
+    return lowered
+
+
+def _lower_initial(value: str) -> str:
+    if not value:
+        return value
+    return value[0].lower() + value[1:]
 
 
 def _symbol_list_from_priorities(priorities: tuple[str, ...]) -> str:

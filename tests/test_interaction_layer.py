@@ -597,7 +597,7 @@ class InteractionExecutionTests(unittest.TestCase):
                 self.assertIn("today_session_cache.reuse", result.plan.engine_paths[0])
         self.assertIn("\n\nRecheck:", recheck.output)
         self.assertNotIn("\n\nChanged since last review:", recheck.output)
-        self.assertIn("DRAM appears first", why_first.output)
+        self.assertIn("DRAM is #1 because", why_first.output)
         self.assertNotIn("\n\nTop priorities:", why_first.output)
 
     def test_today_cached_followup_does_not_call_providers_or_today_analysis(self) -> None:
