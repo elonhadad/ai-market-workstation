@@ -163,6 +163,29 @@ class InteractionRoutingTests(unittest.TestCase):
         self.assertEqual(plan.intent, InteractionIntent.POSITIONS)
         self.assertEqual(plan.symbols, ())
 
+    def test_today_questions_route_to_today_cockpit(self) -> None:
+        cases = (
+            "Today",
+            "Today's briefing",
+            "What should I know today?",
+            "Morning briefing",
+            "Daily briefing",
+        )
+
+        for query in cases:
+            with self.subTest(query=query):
+                plan = route_query(query)
+                self.assertEqual(plan.intent, InteractionIntent.TODAY)
+                self.assertEqual(plan.symbols, ())
+                self.assertEqual(plan.mode, AnalysisMode.DEEP)
+                self.assertIn("today.analyze_today", plan.engine_paths[0])
+
+    def test_symbol_today_question_stays_general_analysis(self) -> None:
+        plan = route_query("Analyze DRAM today")
+
+        self.assertEqual(plan.intent, InteractionIntent.ANALYSIS)
+        self.assertEqual(plan.symbols, ("DRAM",))
+
     def test_biggest_risk_prompt_routes_to_portfolio_analysis(self) -> None:
         plan = route_query("What is my biggest risk right now?")
 
@@ -503,6 +526,25 @@ class InteractionExecutionTests(unittest.TestCase):
         self.assertIsNotNone(second.daily_state_result.baseline_snapshot)
         self.assertNotIn("baseline_unavailable", second.output)
         self.assertIn("Daily State compared current Daily Attention", second.output)
+
+    def test_today_cockpit_runs_through_existing_ask_path(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            result = run_interaction(
+                "Today",
+                providers="mock",
+                daily_state_db_path=Path(tmpdir) / "daily_state.sqlite",
+            )
+
+        self.assertEqual(result.plan.intent, InteractionIntent.TODAY)
+        self.assertIsNotNone(result.today_result)
+        self.assertTrue(result.output.startswith("Answer: "))
+        self.assertIn("\n\nTop priorities:", result.output)
+        self.assertIn("\n\nChanged since last review:", result.output)
+        self.assertIn("\n\nConfidence:", result.output)
+        self.assertIn("\n\nLimitations:", result.output)
+        self.assertIn("no prior Today snapshot exists", result.output)
+        self.assertIn("today.analyze_today", result.plan.engine_paths[0])
+        validate_advisory_text(result.output)
 
     def test_premarket_portfolio_request_uses_session_output(self) -> None:
         result = run_interaction("How does the premarket look for my portfolio?", providers="mock")

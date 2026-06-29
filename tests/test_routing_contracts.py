@@ -37,6 +37,10 @@ class RoutingContractRegistryTests(unittest.TestCase):
 
     def test_contract_ownership_matrix_is_explicit(self) -> None:
         expected = {
+            QuestionCategory.TODAY: (
+                RoutingOwner.TODAY,
+                RoutingDestination.TODAY,
+            ),
             QuestionCategory.GENERAL_SYMBOL_ANALYSIS: (
                 RoutingOwner.SYMBOL_ANALYSIS,
                 RoutingDestination.SYMBOL_ANALYSIS,
@@ -165,6 +169,16 @@ class RoutingContractRegistryTests(unittest.TestCase):
 class RoutingContractResolutionTests(unittest.TestCase):
     def test_representative_questions_have_one_primary_owner(self) -> None:
         cases = (
+            (
+                "Today",
+                (),
+                QuestionCategory.TODAY,
+            ),
+            (
+                "What should I know today?",
+                (),
+                QuestionCategory.TODAY,
+            ),
             (
                 "Analyze DRAM",
                 ("DRAM",),
@@ -376,6 +390,35 @@ class RoutingContractResolutionTests(unittest.TestCase):
                     QuestionCategory.DAILY_ATTENTION,
                 )
                 self.assertFalse(resolution.fail_closed)
+
+    def test_today_questions_have_cockpit_ownership(self) -> None:
+        cases = (
+            "Today",
+            "Today's briefing",
+            "What should I know today?",
+            "Morning briefing",
+            "Daily briefing",
+        )
+
+        for query in cases:
+            with self.subTest(query=query):
+                resolution = resolve_routing_contract(query)
+                self.assertIs(
+                    resolution.contract.category,
+                    QuestionCategory.TODAY,
+                )
+                self.assertFalse(resolution.fail_closed)
+
+    def test_today_does_not_capture_generic_symbol_today_questions(self) -> None:
+        resolution = resolve_routing_contract(
+            "Analyze DRAM today",
+            symbols=("DRAM",),
+        )
+
+        self.assertIs(
+            resolution.contract.category,
+            QuestionCategory.GENERAL_SYMBOL_ANALYSIS,
+        )
 
     def test_daily_state_transition_questions_have_local_state_ownership(self) -> None:
         cases = (

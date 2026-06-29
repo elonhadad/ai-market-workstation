@@ -118,6 +118,20 @@ class CliQuestionRoutingTests(unittest.TestCase):
                         self.assertIn(engine_marker, output)
                         self.assertIn(answer_marker.lower(), output.lower())
 
+    def test_ask_command_reaches_today_cockpit(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            with contextlib.chdir(root):
+                exit_code, output = _run_ask("Today")
+
+        self.assertEqual(exit_code, 0)
+        self.assertTrue(output.startswith("Answer: "))
+        self.assertIn("\n\nTop priorities:", output)
+        self.assertIn("\n\nChanged since last review:", output)
+        self.assertIn("\n\nConfidence:", output)
+        self.assertIn("\n\nLimitations:", output)
+        self.assertIn("today.analyze_today", output)
+
     def test_daily_state_missing_baseline_and_second_run_compare_through_cli(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             root = Path(tmpdir)

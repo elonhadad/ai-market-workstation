@@ -82,6 +82,28 @@ class McpQuestionRoutingTests(unittest.TestCase):
                         outputs.append(result.text)
                     self.assertEqual(outputs[0], outputs[1])
 
+    def test_mcp_primary_tools_reach_today_cockpit(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            outputs = []
+            for tool in (
+                mcp_server.ask_market,
+                mcp_server.portfolio_briefing,
+            ):
+                runner = InProcessCliRunner(root)
+                with patch.dict(os.environ, {"MARKET_PROVIDERS": "mock"}):
+                    result = tool("Today", runner=runner)
+                self.assertFalse(result.is_error)
+                self.assertTrue(result.text.startswith("Answer: "))
+                self.assertIn("\n\nTop priorities:", result.text)
+                self.assertIn("\n\nChanged since last review:", result.text)
+                self.assertIn("\n\nConfidence:", result.text)
+                self.assertIn("\n\nLimitations:", result.text)
+                self.assertNotIn("--force-portfolio", runner.commands[0])
+                outputs.append(result.text)
+            self.assertNotEqual(outputs[0], "")
+            self.assertNotEqual(outputs[1], "")
+
     def test_tools_list_inventory_is_unchanged(self) -> None:
         response = mcp_server.handle_message(
             {"jsonrpc": "2.0", "id": 7, "method": "tools/list"}

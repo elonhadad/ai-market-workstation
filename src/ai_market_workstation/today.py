@@ -1,0 +1,473 @@
+"""Today Cockpit MVP orchestration over existing workstation engines.
+
+This module intentionally does not add a new analysis engine, provider calls,
+or scoring model. It projects the existing Daily State result into one compact
+morning briefing surface.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+from ai_market_workstation.confidence import confidence_band
+from ai_market_workstation.daily_attention import AttentionLane
+from ai_market_workstation.daily_state import (
+    DAILY_STATE_TRANSITION_PRIORITY,
+    DailyStateRepository,
+    DailyStateResult,
+    DailyStateSymbolSnapshot,
+    DailyStateTransition,
+    DailyStateTransitionType,
+    analyze_daily_state,
+)
+from ai_market_workstation.safety import (
+    assert_safe_response,
+    validate_trade_intel_text,
+)
+from ai_market_workstation.trade_intel import SetupStatus
+
+
+@dataclass(frozen=True)
+class TodayResult:
+    top_summary: tuple[str, ...]
+    top_priorities: tuple[str, ...]
+    changed_since_last_review: tuple[str, ...]
+    confidence: str
+    limitations: tuple[str, ...]
+    advisory: str
+
+
+@dataclass(frozen=True)
+class _PriorityCandidate:
+    symbol: str
+    label: str
+    evidence: str
+    confidence_score: int | None
+    confidence_band: str
+
+
+_MAX_SUMMARY_LINES = 5
+_MAX_PRIORITIES = 3
+_MAX_CHANGED_LINES = 5
+_MAX_LIMITATIONS = 5
+
+_LANE_PRIORITY = {
+    AttentionLane.FAILED_SETUP: 0,
+    AttentionLane.PORTFOLIO_ATTENTION: 1,
+    AttentionLane.NEAR_CONFIRMATION: 2,
+    AttentionLane.DEVELOPING_SETUP: 3,
+    AttentionLane.DATA_LIMITED: 4,
+}
+
+_TRANSITION_LABELS = {
+    DailyStateTransitionType.NEWLY_DATA_LIMITED: "Newly data-limited",
+    DailyStateTransitionType.FAILED: "Failed setup",
+    DailyStateTransitionType.NO_LONGER_DATA_LIMITED: "Data recovered",
+    DailyStateTransitionType.REVIVED: "Revived",
+    DailyStateTransitionType.NEAR_CONFIRMATION: "Near confirmation",
+    DailyStateTransitionType.WEAKER: "Weaker",
+    DailyStateTransitionType.STRONGER: "Stronger",
+    DailyStateTransitionType.UNCHANGED: "Unchanged",
+}
+
+_CAP_LABELS = {
+    "baseline_unavailable": "no prior Today baseline",
+    "baseline_scope_mismatch": "prior Today baseline scope mismatch",
+    "current_daily_attention_unavailable": "current attention scan unavailable",
+    "snapshot_persistence_failed": "Today snapshot persistence failed",
+}
+
+
+def analyze_today(
+    question: str,
+    router,
+    *,
+    repository: DailyStateRepository | None = None,
+    persist_current: bool = False,
+) -> TodayResult:
+    """Build the Today Cockpit MVP from the existing Daily State loop."""
+
+    daily_state = analyze_daily_state(
+        question,
+        router,
+        repository=repository,
+        baseline="previous",
+        persist_current=persist_current,
+    )
+    priorities = _top_priorities(daily_state)
+    changed = _changed_since_last_review(daily_state)
+    limitations = _limitations(daily_state)
+    return TodayResult(
+        top_summary=_top_summary(daily_state, priorities, changed),
+        top_priorities=priorities,
+        changed_since_last_review=changed,
+        confidence=_confidence(daily_state),
+        limitations=limitations,
+        advisory=daily_state.advisory_note,
+    )
+
+
+def format_today(result: TodayResult) -> str:
+    """Render the one-screen Today Cockpit MVP."""
+
+    sections = {
+        "Answer": _format_lines(result.top_summary, bullet=False),
+        "Top priorities": _format_lines(result.top_priorities, empty="None."),
+        "Changed since last review": _format_lines(
+            result.changed_since_last_review,
+            empty="No change information is available.",
+        ),
+        "Confidence": result.confidence,
+        "Limitations": _format_lines(
+            result.limitations,
+            empty="No limitations were reported.",
+        ),
+        "Advisory": result.advisory,
+    }
+    rendered = "\n\n".join(
+        _render_section(title, body)
+        for title, body in sections.items()
+    )
+    assert_safe_response(sections)
+    validate_trade_intel_text(rendered)
+    return rendered
+
+
+def _top_summary(
+    result: DailyStateResult,
+    priorities: tuple[str, ...],
+    changed: tuple[str, ...],
+) -> tuple[str, ...]:
+    snapshot = result.current_snapshot
+    if snapshot is None or not snapshot.available:
+        return (
+            "Today is unavailable because the current portfolio/watchlist state could not be assembled.",
+            "Change detection is unavailable.",
+            "No review priority is reliable from the available data.",
+        )
+
+    material = _material_transitions(result)
+    all_data_limited = _all_symbols_data_limited(snapshot.symbols)
+    summary: list[str] = []
+    if all_data_limited:
+        summary.append(
+            "No high-confidence attention candidate is available today."
+        )
+    elif material:
+        summary.append(
+            f"Today has {len(material)} material change(s) from the last comparable review."
+        )
+    elif priorities:
+        summary.append("Today has current review priorities, but no material change was detected yet.")
+    else:
+        summary.append("Today looks quiet from the existing evidence.")
+
+    first_priority = _first_priority_symbol(priorities)
+    if first_priority:
+        summary.append(f"Look first: {first_priority}.")
+    else:
+        summary.append("No first-look symbol is reliable from the current evidence.")
+
+    if result.baseline_snapshot is None:
+        summary.append("Changed: unavailable until a prior Today snapshot exists.")
+    elif material:
+        summary.append("Changed: " + _transition_summary(material) + ".")
+    else:
+        summary.append("Changed: no material change since the last comparable review.")
+
+    if all_data_limited:
+        summary.append("Report is data-limited across all scoped symbols.")
+    elif result.confidence_caps:
+        summary.append("Report is usable with caution; confidence caps are listed below.")
+
+    return tuple(summary[:_MAX_SUMMARY_LINES])
+
+
+def _top_priorities(result: DailyStateResult) -> tuple[str, ...]:
+    snapshot = result.current_snapshot
+    if snapshot is None or not snapshot.available:
+        return ("No current priority is available.",)
+
+    candidates: list[_PriorityCandidate] = []
+    seen: set[str] = set()
+    for transition in _ordered_material_transitions(result):
+        if transition.symbol in seen:
+            continue
+        symbol = _symbol_snapshot(snapshot, transition.symbol)
+        candidates.append(_candidate_from_transition(transition, symbol))
+        seen.add(transition.symbol)
+
+    for symbol in _symbols_by_lane(snapshot.symbols):
+        if symbol.symbol in seen:
+            continue
+        candidates.append(_candidate_from_symbol(symbol))
+        seen.add(symbol.symbol)
+
+    return tuple(_format_priority(candidate) for candidate in candidates[:_MAX_PRIORITIES])
+
+
+def _changed_since_last_review(result: DailyStateResult) -> tuple[str, ...]:
+    if result.current_snapshot is None or not result.current_snapshot.available:
+        return ("Unavailable: current Today state could not be assembled.",)
+    if result.baseline_snapshot is None:
+        return ("Unavailable: no prior Today snapshot exists yet.",)
+    if not result.available:
+        limitation = result.limitations[0] if result.limitations else (
+            "prior Today snapshot is not comparable."
+        )
+        return ("Unavailable: " + _today_text(limitation),)
+
+    material = _ordered_material_transitions(result)
+    if not material:
+        return ("No material change detected since the last comparable review.",)
+
+    lines = tuple(_format_changed_line(transition) for transition in material)
+    if len(lines) <= _MAX_CHANGED_LINES:
+        return lines
+    remaining = len(lines) - (_MAX_CHANGED_LINES - 1)
+    return (
+        *lines[: _MAX_CHANGED_LINES - 1],
+        f"+ {remaining} other material change(s).",
+    )
+
+
+def _confidence(result: DailyStateResult) -> str:
+    current_scores = tuple(
+        symbol.confidence_score
+        for symbol in (result.current_snapshot.symbols if result.current_snapshot else ())
+        if symbol.confidence_score is not None
+    )
+    parts: list[str] = []
+    if current_scores:
+        current_score = min(current_scores)
+        parts.append(f"Current read: {current_score}% - {confidence_band(current_score)}.")
+    else:
+        parts.append("Current read confidence is unavailable.")
+
+    if result.available:
+        parts.append(
+            f"Change read: {result.confidence}% - {confidence_band(result.confidence)}."
+        )
+    else:
+        parts.append("Change read: unavailable until a comparable Today baseline exists.")
+
+    if result.confidence_caps:
+        parts.append(
+            "Caps: "
+            + "; ".join(_cap_label(cap) for cap in result.confidence_caps)
+            + "."
+        )
+    return " ".join(parts)
+
+
+def _limitations(result: DailyStateResult) -> tuple[str, ...]:
+    translated = tuple(_today_text(value) for value in result.limitations)
+    deduped = tuple(dict.fromkeys(value for value in translated if value))
+    if len(deduped) <= _MAX_LIMITATIONS:
+        return deduped
+    remaining = len(deduped) - (_MAX_LIMITATIONS - 1)
+    return (
+        *deduped[: _MAX_LIMITATIONS - 1],
+        f"+ {remaining} additional limitation(s).",
+    )
+
+
+def _ordered_material_transitions(
+    result: DailyStateResult,
+) -> tuple[DailyStateTransition, ...]:
+    transitions = _material_transitions(result)
+    return tuple(
+        transition
+        for transition_type in DAILY_STATE_TRANSITION_PRIORITY
+        if transition_type is not DailyStateTransitionType.UNCHANGED
+        for transition in transitions
+        if transition.transition_type is transition_type
+    )
+
+
+def _material_transitions(result: DailyStateResult) -> tuple[DailyStateTransition, ...]:
+    return tuple(
+        transition
+        for transition in result.transitions
+        if transition.transition_type is not DailyStateTransitionType.UNCHANGED
+    )
+
+
+def _candidate_from_transition(
+    transition: DailyStateTransition,
+    symbol: DailyStateSymbolSnapshot | None,
+) -> _PriorityCandidate:
+    evidence = transition.evidence[0] if transition.evidence else (
+        "Material change detected by the existing state comparison."
+    )
+    return _PriorityCandidate(
+        symbol=transition.symbol,
+        label=_TRANSITION_LABELS[transition.transition_type],
+        evidence=_today_text(evidence),
+        confidence_score=transition.current_confidence_score,
+        confidence_band=(
+            symbol.confidence_band
+            if symbol is not None
+            else confidence_band(transition.confidence)
+        ),
+    )
+
+
+def _candidate_from_symbol(symbol: DailyStateSymbolSnapshot) -> _PriorityCandidate:
+    label = _lane_label(symbol.attention_lane)
+    evidence = _symbol_evidence(symbol)
+    return _PriorityCandidate(
+        symbol=symbol.symbol,
+        label=label,
+        evidence=evidence,
+        confidence_score=symbol.confidence_score,
+        confidence_band=symbol.confidence_band,
+    )
+
+
+def _symbols_by_lane(
+    symbols: tuple[DailyStateSymbolSnapshot, ...],
+) -> tuple[DailyStateSymbolSnapshot, ...]:
+    return tuple(
+        sorted(
+            symbols,
+            key=lambda symbol: (
+                _LANE_PRIORITY.get(symbol.attention_lane, 99),
+                symbol.symbol,
+            ),
+        )
+    )
+
+
+def _symbol_snapshot(
+    snapshot,
+    symbol: str,
+) -> DailyStateSymbolSnapshot | None:
+    return next((item for item in snapshot.symbols if item.symbol == symbol), None)
+
+
+def _format_priority(candidate: _PriorityCandidate) -> str:
+    confidence = (
+        "confidence unavailable"
+        if candidate.confidence_score is None
+        else f"{candidate.confidence_score}% - {candidate.confidence_band}"
+    )
+    return (
+        f"{candidate.symbol} — {candidate.label}. "
+        f"{_sentence(candidate.evidence)} Confidence: {confidence}."
+    )
+
+
+def _format_changed_line(transition: DailyStateTransition) -> str:
+    evidence = transition.evidence[0] if transition.evidence else (
+        "Material change detected."
+    )
+    return (
+        f"{transition.symbol}: {_TRANSITION_LABELS[transition.transition_type]}. "
+        f"{_sentence(_today_text(evidence))}"
+    )
+
+
+def _lane_label(lane: AttentionLane) -> str:
+    labels = {
+        AttentionLane.PORTFOLIO_ATTENTION: "Portfolio attention",
+        AttentionLane.NEAR_CONFIRMATION: "Near confirmation",
+        AttentionLane.FAILED_SETUP: "Failed setup",
+        AttentionLane.DEVELOPING_SETUP: "Developing setup",
+        AttentionLane.DATA_LIMITED: "Data-limited",
+    }
+    return labels[lean] if (lean := lane) in labels else lane.value
+
+
+def _symbol_evidence(symbol: DailyStateSymbolSnapshot) -> str:
+    if symbol.attention_lane is AttentionLane.DATA_LIMITED:
+        return "Current setup interpretation is data-limited."
+    if symbol.setup_status is SetupStatus.PENDING_CONFIRMATION:
+        return "Setup is near confirmation from existing setup evidence."
+    if symbol.setup_status is SetupStatus.FAILED:
+        return "Setup is classified as failed from existing setup evidence."
+    if symbol.setup_status is SetupStatus.DEVELOPING:
+        return "Setup is developing but confirmation is incomplete."
+    if symbol.attention_lane is AttentionLane.PORTFOLIO_ATTENTION:
+        return "Existing portfolio context marks this as attention-worthy."
+    return "Existing current-state evidence marks this symbol for review."
+
+
+def _transition_summary(transitions: tuple[DailyStateTransition, ...]) -> str:
+    labels = tuple(
+        f"{transition.symbol} {_TRANSITION_LABELS[transition.transition_type].lower()}"
+        for transition in transitions[:3]
+    )
+    suffix = "" if len(transitions) <= 3 else f"; + {len(transitions) - 3} more"
+    return "; ".join(labels) + suffix
+
+
+def _first_priority_symbol(priorities: tuple[str, ...]) -> str:
+    if not priorities:
+        return ""
+    first = priorities[0]
+    symbol, separator, remainder = first.partition(" — ")
+    if not separator:
+        return first
+    label = remainder.split(".", 1)[0]
+    return f"{symbol} — {label}"
+
+
+def _all_symbols_data_limited(
+    symbols: tuple[DailyStateSymbolSnapshot, ...],
+) -> bool:
+    return bool(symbols) and all(
+        symbol.attention_lane is AttentionLane.DATA_LIMITED
+        for symbol in symbols
+    )
+
+
+def _format_lines(
+    values: tuple[str, ...],
+    *,
+    empty: str = "",
+    bullet: bool = True,
+) -> str:
+    if not values:
+        return empty
+    if not bullet:
+        return "\n".join(values)
+    if len(values) == 1:
+        return values[0]
+    return "\n".join(f"- {value}" for value in values)
+
+
+def _render_section(title: str, body: str) -> str:
+    if title == "Answer":
+        return f"{title}: {body}"
+    if "\n" in body or body.startswith("- "):
+        return f"{title}:\n{body}"
+    return f"{title}: {body}"
+
+
+def _cap_label(cap: str) -> str:
+    if cap in _CAP_LABELS:
+        return _CAP_LABELS[cap]
+    if cap.startswith("analysis:"):
+        return "analysis " + cap.removeprefix("analysis:").replace("_", " ")
+    if cap.startswith("mv_tic:"):
+        parts = cap.split(":", 2)
+        if len(parts) == 3:
+            return f"setup read capped at {parts[1]} because {parts[2]}"
+    return _today_text(cap.replace("_", " "))
+
+
+def _today_text(value: str) -> str:
+    return (
+        value.replace("Daily State", "Today")
+        .replace("Daily Attention", "current attention scan")
+        .replace("MV-TIC", "setup read")
+        .replace("PI-1", "portfolio context")
+    )
+
+
+def _sentence(value: str) -> str:
+    clean = " ".join(value.split())
+    if not clean:
+        return ""
+    return clean if clean.endswith((".", "!", "?")) else clean + "."

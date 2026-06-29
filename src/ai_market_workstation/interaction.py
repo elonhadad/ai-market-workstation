@@ -68,6 +68,11 @@ from ai_market_workstation.symbol_comparison import (
     compare_symbols,
     format_symbol_comparison,
 )
+from ai_market_workstation.today import (
+    TodayResult,
+    analyze_today,
+    format_today,
+)
 from ai_market_workstation.trade_intel import (
     TradeIntelQuestionFocus,
     TradeIntelResult,
@@ -77,6 +82,7 @@ from ai_market_workstation.trade_intel import (
 
 
 class InteractionIntent(str, Enum):
+    TODAY = "today"
     ANALYSIS = "analysis"
     TRADE_INTEL = "trade_intel"
     SYMBOL_COMPARISON = "symbol_comparison"
@@ -119,6 +125,7 @@ class InteractionResult:
     temporal_result: PortfolioTemporalResult | None = None
     daily_attention_result: DailyAttentionResult | None = None
     daily_state_result: DailyStateResult | None = None
+    today_result: TodayResult | None = None
 
 
 _TOKEN_RE = re.compile(r"\b[A-Za-z][A-Za-z0-9.]{0,5}\b")
@@ -292,6 +299,16 @@ def route_query(
     )
     if temporal_plan is not None:
         return temporal_plan
+    if routing_resolution.contract.destination is RoutingDestination.TODAY:
+        return InteractionPlan(
+            query=clean_query,
+            intent=InteractionIntent.TODAY,
+            symbols=(),
+            mode=AnalysisMode.DEEP,
+            engine_paths=(_today_engine_path(),),
+            reason=routing_resolution.reason,
+            routing_destination=RoutingDestination.TODAY,
+        )
     if routing_resolution.contract.destination is RoutingDestination.DAILY_ATTENTION:
         return InteractionPlan(
             query=clean_query,
@@ -473,6 +490,28 @@ def run_interaction(
             plan=plan,
             output=output,
             temporal_result=temporal_result,
+        )
+
+    if plan.intent is InteractionIntent.TODAY:
+        router = (
+            build_mock_router(degraded=degraded)
+            if providers == "mock"
+            else build_configured_router(config_path, degraded=degraded)
+        )
+        repository = DailyStateStore(daily_state_db_path)
+        repository.initialize_database()
+        today_result = analyze_today(
+            plan.query,
+            router,
+            repository=repository,
+            persist_current=True,
+        )
+        output = format_today(today_result)
+        assert_safe_response({"Today": output})
+        return InteractionResult(
+            plan=plan,
+            output=output,
+            today_result=today_result,
         )
 
     if plan.intent is InteractionIntent.DAILY_ATTENTION:
@@ -964,6 +1003,18 @@ def _daily_state_engine_path() -> str:
         "DailyStateStore baseline lookup -> daily_state.compare_daily_state_snapshots -> "
         "daily_state.format_daily_state -> concise_response.format_concise_response -> "
         "safety.assert_safe_response"
+    )
+
+
+def _today_engine_path() -> str:
+    return (
+        "interaction.route_query -> routing_contracts.resolve_routing_contract -> "
+        "today.analyze_today -> daily_state.analyze_daily_state -> "
+        "daily_attention.analyze_daily_attention -> "
+        "daily_state.build_daily_state_snapshot_from_attention -> "
+        "DailyStateStore.insert_snapshot(local SQLite only) -> "
+        "DailyStateStore baseline lookup -> daily_state.compare_daily_state_snapshots -> "
+        "today.format_today -> safety.assert_safe_response"
     )
 
 

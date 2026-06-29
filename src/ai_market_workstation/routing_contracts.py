@@ -11,6 +11,7 @@ from enum import Enum
 
 
 class QuestionCategory(str, Enum):
+    TODAY = "today"
     GENERAL_SYMBOL_ANALYSIS = "general_symbol_analysis"
     MV_TIC_SETUP_VALIDATION = "mv_tic_setup_validation"
     MV_TIC_INVALIDATION = "mv_tic_invalidation"
@@ -31,6 +32,7 @@ class QuestionCategory(str, Enum):
 
 
 class RoutingOwner(str, Enum):
+    TODAY = "today"
     SYMBOL_ANALYSIS = "symbol_analysis"
     MV_TIC = "mv_tic"
     SYMBOL_COMPARISON = "symbol_comparison"
@@ -45,6 +47,7 @@ class RoutingOwner(str, Enum):
 
 
 class RoutingDestination(str, Enum):
+    TODAY = "today"
     SYMBOL_ANALYSIS = "symbol_analysis"
     MV_TIC_SETUP_VALIDATION = "mv_tic_setup_validation"
     MV_TIC_INVALIDATION = "mv_tic_invalidation"
@@ -89,6 +92,12 @@ class RoutingContractConflict(ValueError):
 
 
 ROUTING_CONTRACTS = (
+    RoutingContract(
+        QuestionCategory.TODAY,
+        RoutingOwner.TODAY,
+        RoutingDestination.TODAY,
+        "Primary one-screen Today Cockpit briefing over existing portfolio and setup state.",
+    ),
     RoutingContract(
         QuestionCategory.GENERAL_SYMBOL_ANALYSIS,
         RoutingOwner.SYMBOL_ANALYSIS,
@@ -215,6 +224,13 @@ _SESSION_HINTS = (
     "session activity",
     "abnormal_move",
     "abnormal move",
+)
+_TODAY_HINTS = (
+    "today's briefing",
+    "todays briefing",
+    "what should i know today",
+    "morning briefing",
+    "daily briefing",
 )
 _MV_TIC_INVALIDATION_HINTS = (
     "invalidate",
@@ -482,6 +498,7 @@ def resolve_routing_contract(
         _DAILY_ATTENTION_HINTS,
     )
     daily_state_requested = _looks_like_daily_state_question(normalized_query)
+    today_requested = _looks_like_today_question(normalized_query)
 
     if comparison_requested:
         if symbol_count < 2:
@@ -513,6 +530,21 @@ def resolve_routing_contract(
             normalized_query,
             normalized_symbols,
             "Explicit session language has session-workflow ownership.",
+        )
+
+    if today_requested:
+        if symbol_count:
+            return _resolution(
+                QuestionCategory.UNKNOWN,
+                normalized_query,
+                normalized_symbols,
+                "Today Cockpit uses the bounded portfolio and enabled-watchlist scope, not explicit symbols.",
+            )
+        return _resolution(
+            QuestionCategory.TODAY,
+            normalized_query,
+            normalized_symbols,
+            "Primary Today Cockpit language has Today ownership.",
         )
 
     pi3_specific_matches = tuple(
@@ -683,6 +715,10 @@ def _normalize_symbols(symbols: tuple[str, ...]) -> tuple[str, ...]:
 
 def _contains_any(query: str, hints: tuple[str, ...]) -> bool:
     return any(hint in query for hint in hints)
+
+
+def _looks_like_today_question(query: str) -> bool:
+    return query == "today" or _contains_any(query, _TODAY_HINTS)
 
 
 def _looks_like_daily_state_question(query: str) -> bool:
