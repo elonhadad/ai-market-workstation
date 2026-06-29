@@ -8,6 +8,8 @@ morning briefing surface.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import UTC, datetime, time, timedelta
+from typing import Callable
 
 from ai_market_workstation.confidence import confidence_band
 from ai_market_workstation.daily_attention import AttentionLane
@@ -19,6 +21,10 @@ from ai_market_workstation.daily_state import (
     DailyStateTransition,
     DailyStateTransitionType,
     analyze_daily_state,
+)
+from ai_market_workstation.market_session import (
+    MarketSession,
+    current_market_session,
 )
 from ai_market_workstation.safety import (
     assert_safe_response,
@@ -35,6 +41,92 @@ class TodayResult:
     confidence: str
     limitations: tuple[str, ...]
     advisory: str
+
+
+@dataclass(frozen=True)
+class TodaySessionEntry:
+    result: TodayResult
+    generated_at: datetime
+    market_session: MarketSession
+
+
+@dataclass(frozen=True)
+class TodaySessionLookup:
+    state: str
+    entry: TodaySessionEntry | None
+    age_seconds: int
+    stale_reason: str = ""
+
+    @property
+    def result(self) -> TodayResult | None:
+        return None if self.entry is None else self.entry.result
+
+    @property
+    def age_minutes(self) -> int:
+        return max(0, self.age_seconds // 60)
+
+    @property
+    def warm(self) -> bool:
+        return self.state == "warm"
+
+    @property
+    def stale(self) -> bool:
+        return self.state == "stale"
+
+
+class TodaySessionCache:
+    """Short-lived local in-process cache for one Today assistant session."""
+
+    def __init__(
+        self,
+        *,
+        clock: Callable[[], datetime] | None = None,
+    ) -> None:
+        self._clock = clock or (lambda: datetime.now(UTC))
+        self._entries: dict[tuple[str, ...], TodaySessionEntry] = {}
+
+    def get(self, key: tuple[str, ...]) -> TodaySessionLookup:
+        entry = self._entries.get(key)
+        if entry is None:
+            return TodaySessionLookup(state="missing", entry=None, age_seconds=0)
+
+        now = _aware_utc(self._clock())
+        generated_at = _aware_utc(entry.generated_at)
+        age = now - generated_at
+        if age < timedelta(0):
+            age = timedelta(0)
+        age_seconds = int(age.total_seconds())
+        current = current_market_session(now)
+        if current.session is not entry.market_session:
+            return TodaySessionLookup(
+                state="stale",
+                entry=entry,
+                age_seconds=age_seconds,
+                stale_reason="market session changed",
+            )
+        ttl = today_session_ttl(now)
+        if age > ttl:
+            return TodaySessionLookup(
+                state="stale",
+                entry=entry,
+                age_seconds=age_seconds,
+                stale_reason=f"older than the {int(ttl.total_seconds() // 60)} minute Today warm window",
+            )
+        return TodaySessionLookup(state="warm", entry=entry, age_seconds=age_seconds)
+
+    def store(self, key: tuple[str, ...], result: TodayResult) -> TodaySessionEntry:
+        now = _aware_utc(self._clock())
+        session = current_market_session(now).session
+        entry = TodaySessionEntry(
+            result=result,
+            generated_at=now,
+            market_session=session,
+        )
+        self._entries[key] = entry
+        return entry
+
+    def clear(self) -> None:
+        self._entries.clear()
 
 
 @dataclass(frozen=True)
@@ -76,6 +168,19 @@ _CAP_LABELS = {
     "current_daily_attention_unavailable": "current attention scan unavailable",
     "snapshot_persistence_failed": "Today snapshot persistence failed",
 }
+
+
+def today_session_ttl(now: datetime | None = None) -> timedelta:
+    status = current_market_session(now)
+    if status.session is MarketSession.PREMARKET:
+        return timedelta(minutes=10)
+    if status.session is MarketSession.AFTER_HOURS:
+        return timedelta(minutes=10)
+    if status.session is MarketSession.CLOSED:
+        return timedelta(minutes=30)
+    if status.session is MarketSession.REGULAR and status.current_time_et.time() >= time(15, 0):
+        return timedelta(minutes=3)
+    return timedelta(minutes=5)
 
 
 def analyze_today(
@@ -123,6 +228,34 @@ def format_today(result: TodayResult) -> str:
             empty="No limitations were reported.",
         ),
         "Advisory": result.advisory,
+    }
+    rendered = "\n\n".join(
+        _render_section(title, body)
+        for title, body in sections.items()
+    )
+    assert_safe_response(sections)
+    validate_trade_intel_text(rendered)
+    return rendered
+
+
+def format_today_with_disclosure(result: TodayResult, disclosure: str) -> str:
+    rendered = format_today(result)
+    output = rendered.replace("Answer: ", f"Answer: {_sentence(disclosure)}\n", 1)
+    validate_trade_intel_text(output)
+    return output
+
+
+def format_stale_today_session(age_minutes: int) -> str:
+    sections = {
+        "Answer": (
+            f"Today state is stale ({age_minutes} minutes old). "
+            "Refresh Today for the latest state."
+        ),
+        "Top priorities": "Unavailable until Today is refreshed.",
+        "Changed since last review": "Unavailable until Today is refreshed.",
+        "Confidence": "Cached Today confidence is stale.",
+        "Limitations": "Refresh Today for the latest state.",
+        "Advisory": "Research context, not an instruction to trade.",
     }
     rendered = "\n\n".join(
         _render_section(title, body)
@@ -471,3 +604,9 @@ def _sentence(value: str) -> str:
     if not clean:
         return ""
     return clean if clean.endswith((".", "!", "?")) else clean + "."
+
+
+def _aware_utc(value: datetime) -> datetime:
+    if value.tzinfo is None:
+        return value.replace(tzinfo=UTC)
+    return value.astimezone(UTC)

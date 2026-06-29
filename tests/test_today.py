@@ -3,6 +3,7 @@ from __future__ import annotations
 import ast
 import inspect
 import unittest
+from datetime import UTC, datetime, timedelta
 from unittest.mock import patch
 
 import ai_market_workstation.today as today_module
@@ -14,7 +15,14 @@ from ai_market_workstation.daily_state import (
     DailyStateTransition,
     DailyStateTransitionType,
 )
-from ai_market_workstation.today import TodayResult, analyze_today, format_today
+from ai_market_workstation.today import (
+    TodayResult,
+    TodaySessionCache,
+    analyze_today,
+    format_stale_today_session,
+    format_today,
+    format_today_with_disclosure,
+)
 from ai_market_workstation.trade_intel import (
     CatalystKind,
     SetupKind,
@@ -201,6 +209,54 @@ class TodayCockpitTests(unittest.TestCase):
 
         self.assertEqual(format_today(result), format_today(result))
 
+    def test_today_session_cache_reuses_warm_entry(self) -> None:
+        now = datetime(2026, 6, 29, 14, 0, tzinfo=UTC)
+        cache = TodaySessionCache(clock=lambda: now)
+        result = _today_result()
+
+        cache.store(("session",), result)
+        lookup = cache.get(("session",))
+
+        self.assertTrue(lookup.warm)
+        self.assertIs(lookup.result, result)
+        self.assertEqual(lookup.age_minutes, 0)
+
+    def test_today_session_cache_marks_stale_after_regular_ttl(self) -> None:
+        current = datetime(2026, 6, 29, 14, 0, tzinfo=UTC)
+        cache = TodaySessionCache(clock=lambda: current)
+        cache.store(("session",), _today_result())
+        current = current + timedelta(minutes=6)
+
+        lookup = cache.get(("session",))
+
+        self.assertTrue(lookup.stale)
+        self.assertEqual(lookup.age_minutes, 6)
+        self.assertIn("older than", lookup.stale_reason)
+
+    def test_today_session_cache_does_not_persist_across_instances(self) -> None:
+        now = datetime(2026, 6, 29, 14, 0, tzinfo=UTC)
+        first = TodaySessionCache(clock=lambda: now)
+        second = TodaySessionCache(clock=lambda: now)
+
+        first.store(("session",), _today_result())
+
+        self.assertTrue(first.get(("session",)).warm)
+        self.assertEqual(second.get(("session",)).state, "missing")
+
+    def test_session_disclosure_wording(self) -> None:
+        output = format_today_with_disclosure(
+            _today_result(),
+            "Using Today state from 2 minutes ago.",
+        )
+
+        self.assertTrue(output.startswith("Answer: Using Today state from 2 minutes ago."))
+
+    def test_stale_session_output_fails_closed(self) -> None:
+        output = format_stale_today_session(7)
+
+        self.assertIn("Today state is stale (7 minutes old).", output)
+        self.assertIn("Refresh Today for the latest state.", output)
+
     def test_today_module_has_no_provider_or_router_imports(self) -> None:
         tree = ast.parse(inspect.getsource(today_module))
         imported = []
@@ -234,6 +290,19 @@ def analyze_today_from_state(state_result: DailyStateResult) -> TodayResult:
         return_value=state_result,
     ):
         return analyze_today("Today", object())
+
+
+def _today_result() -> TodayResult:
+    return TodayResult(
+        top_summary=("Today has one priority.", "Look first: DRAM — Near confirmation."),
+        top_priorities=(
+            "DRAM — Near confirmation. Setup is near confirmation. Confidence: 60% - Medium confidence.",
+        ),
+        changed_since_last_review=("No material change detected since the last comparable review.",),
+        confidence="Current read: 60% - Medium confidence.",
+        limitations=("Fallback candles affect the current setup read.",),
+        advisory="Research context, not an instruction to trade.",
+    )
 
 
 def _state_result(

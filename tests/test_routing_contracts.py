@@ -398,6 +398,14 @@ class RoutingContractResolutionTests(unittest.TestCase):
             "What should I know today?",
             "Morning briefing",
             "Daily briefing",
+            "refresh today",
+            "update today",
+            "rerun today",
+            "latest today",
+            "today now",
+            "current today",
+            "ignore cache",
+            "new today",
         )
 
         for query in cases:

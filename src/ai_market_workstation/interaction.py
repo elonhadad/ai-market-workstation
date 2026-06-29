@@ -69,9 +69,12 @@ from ai_market_workstation.symbol_comparison import (
     format_symbol_comparison,
 )
 from ai_market_workstation.today import (
+    TodaySessionCache,
     TodayResult,
     analyze_today,
+    format_stale_today_session,
     format_today,
+    format_today_with_disclosure,
 )
 from ai_market_workstation.trade_intel import (
     TradeIntelQuestionFocus,
@@ -264,6 +267,53 @@ _DEFAULT_SYMBOLS = {
     "SPY",
     "WGMI",
 }
+_DEFAULT_TODAY_SESSION_CACHE = TodaySessionCache()
+_TODAY_REFRESH_HINTS = (
+    "refresh today",
+    "update today",
+    "rerun today",
+    "latest today",
+    "today now",
+    "current today",
+    "ignore cache",
+    "new today",
+)
+_TODAY_FOLLOW_UP_HINTS = (
+    "what changed",
+    "what should i recheck",
+    "what got stronger",
+    "what got weaker",
+    "what failed",
+    "what revived",
+    "what became data-limited",
+    "what became data limited",
+    "what is no longer data-limited",
+    "what is no longer data limited",
+    "what is near confirmation",
+    "what is data-limited",
+    "what is data limited",
+    "which one should i look at first",
+    "show top priorities again",
+    "explain the limitations",
+    "show confidence caps",
+)
+_TODAY_FOLLOW_UP_EXCLUSIONS = (
+    "yesterday",
+    "last week",
+    "this week",
+    "week",
+    "since yesterday",
+    "since last week",
+    "since this week",
+    "since last review",
+    "since my last review",
+)
+
+
+def clear_today_session_cache() -> None:
+    """Clear the in-process Today warm session cache."""
+
+    _DEFAULT_TODAY_SESSION_CACHE.clear()
 
 
 def route_query(
@@ -438,11 +488,30 @@ def run_interaction(
     daily_state_db_path: str | Path = DEFAULT_DAILY_STATE_DB,
     portfolio_scope_id: str = DEFAULT_PORTFOLIO_SCOPE_ID,
     symbols_config_path: str | Path = "config/symbols.yaml",
+    today_session_cache: TodaySessionCache | None = None,
 ) -> InteractionResult:
     """Run a natural-language prompt through the existing engine path."""
 
     if providers not in {"mock", "configured"}:
         raise ValueError("providers must be 'mock' or 'configured'")
+
+    clean_query = " ".join(query.split())
+    today_cache = today_session_cache or _DEFAULT_TODAY_SESSION_CACHE
+    today_cache_key = _today_cache_key(
+        providers=providers,
+        config_path=config_path,
+        degraded=degraded,
+        daily_state_db_path=daily_state_db_path,
+        symbols_config_path=symbols_config_path,
+    )
+    if not force_portfolio:
+        cached_follow_up = _try_today_follow_up_reuse(
+            clean_query,
+            today_cache=today_cache,
+            today_cache_key=today_cache_key,
+        )
+        if cached_follow_up is not None:
+            return cached_follow_up
 
     plan = (
         force_portfolio_query(query)
@@ -493,25 +562,14 @@ def run_interaction(
         )
 
     if plan.intent is InteractionIntent.TODAY:
-        router = (
-            build_mock_router(degraded=degraded)
-            if providers == "mock"
-            else build_configured_router(config_path, degraded=degraded)
-        )
-        repository = DailyStateStore(daily_state_db_path)
-        repository.initialize_database()
-        today_result = analyze_today(
-            plan.query,
-            router,
-            repository=repository,
-            persist_current=True,
-        )
-        output = format_today(today_result)
-        assert_safe_response({"Today": output})
-        return InteractionResult(
-            plan=plan,
-            output=output,
-            today_result=today_result,
+        return _run_today_interaction(
+            plan,
+            providers=providers,
+            config_path=config_path,
+            degraded=degraded,
+            daily_state_db_path=daily_state_db_path,
+            today_session_cache=today_cache,
+            today_cache_key=today_cache_key,
         )
 
     if plan.intent is InteractionIntent.DAILY_ATTENTION:
@@ -671,6 +729,153 @@ def run_interaction(
         trade_intel_results=tuple(trade_intel_results),
         comparison_result=comparison_result,
     )
+
+
+def _run_today_interaction(
+    plan: InteractionPlan,
+    *,
+    providers: str,
+    config_path: str,
+    degraded: bool,
+    daily_state_db_path: str | Path,
+    today_session_cache: TodaySessionCache,
+    today_cache_key: tuple[str, ...],
+) -> InteractionResult:
+    force_refresh = _is_today_refresh_query(plan.query.lower())
+    lookup = today_session_cache.get(today_cache_key)
+    if not force_refresh and lookup.warm and lookup.result is not None:
+        output = format_today_with_disclosure(
+            lookup.result,
+            _reuse_today_disclosure(lookup.age_minutes),
+        )
+        assert_safe_response({"Today": output})
+        return InteractionResult(
+            plan=_today_reuse_plan(plan.query, lookup.age_minutes),
+            output=output,
+            today_result=lookup.result,
+        )
+
+    router = (
+        build_mock_router(degraded=degraded)
+        if providers == "mock"
+        else build_configured_router(config_path, degraded=degraded)
+    )
+    repository = DailyStateStore(daily_state_db_path)
+    repository.initialize_database()
+    today_result = analyze_today(
+        plan.query,
+        router,
+        repository=repository,
+        persist_current=True,
+    )
+    today_session_cache.store(today_cache_key, today_result)
+    output = format_today_with_disclosure(
+        today_result,
+        "Fresh Today briefing generated.",
+    )
+    assert_safe_response({"Today": output})
+    return InteractionResult(
+        plan=plan,
+        output=output,
+        today_result=today_result,
+    )
+
+
+def _try_today_follow_up_reuse(
+    query: str,
+    *,
+    today_cache: TodaySessionCache,
+    today_cache_key: tuple[str, ...],
+) -> InteractionResult | None:
+    lowered = query.lower()
+    if not _is_today_follow_up_query(lowered):
+        return None
+    lookup = today_cache.get(today_cache_key)
+    if lookup.warm and lookup.result is not None:
+        plan = _today_reuse_plan(query, lookup.age_minutes)
+        output = format_today_with_disclosure(
+            lookup.result,
+            _reuse_today_disclosure(lookup.age_minutes),
+        )
+        assert_safe_response({"Today": output})
+        return InteractionResult(
+            plan=plan,
+            output=output,
+            today_result=lookup.result,
+        )
+    if lookup.stale:
+        plan = _today_stale_plan(query, lookup.age_minutes)
+        output = format_stale_today_session(lookup.age_minutes)
+        assert_safe_response({"Today": output})
+        return InteractionResult(plan=plan, output=output)
+    return None
+
+
+def _today_cache_key(
+    *,
+    providers: str,
+    config_path: str,
+    degraded: bool,
+    daily_state_db_path: str | Path,
+    symbols_config_path: str | Path,
+) -> tuple[str, ...]:
+    return (
+        str(Path.cwd().resolve()),
+        providers,
+        str(degraded),
+        str(Path(config_path).expanduser().resolve()),
+        str(Path(daily_state_db_path).expanduser().resolve()),
+        str(Path(symbols_config_path).expanduser().resolve()),
+    )
+
+
+def _is_today_refresh_query(lowered_query: str) -> bool:
+    return any(hint in lowered_query for hint in _TODAY_REFRESH_HINTS)
+
+
+def _is_today_follow_up_query(lowered_query: str) -> bool:
+    if _is_today_refresh_query(lowered_query):
+        return False
+    if any(exclusion in lowered_query for exclusion in _TODAY_FOLLOW_UP_EXCLUSIONS):
+        return False
+    normalized = lowered_query.strip(" ?.!")
+    if normalized in _TODAY_FOLLOW_UP_HINTS:
+        return True
+    return normalized.startswith("why ") and " first" in normalized
+
+
+def _today_reuse_plan(query: str, age_minutes: int) -> InteractionPlan:
+    return InteractionPlan(
+        query=" ".join(query.split()),
+        intent=InteractionIntent.TODAY,
+        symbols=(),
+        mode=AnalysisMode.DEEP,
+        engine_paths=(_today_reuse_engine_path(age_minutes),),
+        reason="Warm Today session state was reused for a Today follow-up.",
+        routing_destination=RoutingDestination.TODAY,
+    )
+
+
+def _today_stale_plan(query: str, age_minutes: int) -> InteractionPlan:
+    return InteractionPlan(
+        query=" ".join(query.split()),
+        intent=InteractionIntent.TODAY,
+        symbols=(),
+        mode=AnalysisMode.DEEP,
+        engine_paths=(_today_stale_engine_path(age_minutes),),
+        reason="Warm Today session state is stale; follow-up failed closed.",
+        routing_destination=RoutingDestination.TODAY,
+    )
+
+
+def _reuse_today_disclosure(age_minutes: int) -> str:
+    return f"Using Today state from {_minute_label(age_minutes)} ago."
+
+
+def _minute_label(age_minutes: int) -> str:
+    if age_minutes == 1:
+        return "1 minute"
+    return f"{age_minutes} minutes"
 
 
 def _run_positions(*, providers: str, config_path: str, degraded: bool) -> str:
@@ -1015,6 +1220,21 @@ def _today_engine_path() -> str:
         "DailyStateStore.insert_snapshot(local SQLite only) -> "
         "DailyStateStore baseline lookup -> daily_state.compare_daily_state_snapshots -> "
         "today.format_today -> safety.assert_safe_response"
+    )
+
+
+def _today_reuse_engine_path(age_minutes: int) -> str:
+    return (
+        "interaction.run_interaction -> today_session_cache.reuse "
+        f"(age={age_minutes}m) -> today.format_today -> safety.assert_safe_response"
+    )
+
+
+def _today_stale_engine_path(age_minutes: int) -> str:
+    return (
+        "interaction.run_interaction -> today_session_cache.stale "
+        f"(age={age_minutes}m) -> today.format_stale_today_session -> "
+        "safety.assert_safe_response"
     )
 
 

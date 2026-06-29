@@ -231,6 +231,14 @@ _TODAY_HINTS = (
     "what should i know today",
     "morning briefing",
     "daily briefing",
+    "refresh today",
+    "update today",
+    "rerun today",
+    "latest today",
+    "today now",
+    "current today",
+    "ignore cache",
+    "new today",
 )
 _MV_TIC_INVALIDATION_HINTS = (
     "invalidate",

@@ -8,12 +8,19 @@ from dataclasses import replace
 from pathlib import Path
 
 from ai_market_workstation.cli import main
+from ai_market_workstation.interaction import clear_today_session_cache
 from ai_market_workstation.models import SnapshotKind
 from ai_market_workstation.storage.portfolio_history import PortfolioHistoryStore
 from tests.fixtures.portfolio_pi3_fixtures import make_pi3_snapshot
 
 
 class CliQuestionRoutingTests(unittest.TestCase):
+    def setUp(self) -> None:
+        clear_today_session_cache()
+
+    def tearDown(self) -> None:
+        clear_today_session_cache()
+
     def test_existing_ask_command_reaches_completed_question_aware_routes(self) -> None:
         cases = (
             (
@@ -131,6 +138,27 @@ class CliQuestionRoutingTests(unittest.TestCase):
         self.assertIn("\n\nConfidence:", output)
         self.assertIn("\n\nLimitations:", output)
         self.assertIn("today.analyze_today", output)
+
+    def test_ask_command_reuses_warm_today_for_followups(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            with contextlib.chdir(root):
+                first_exit, first_output = _run_ask("Today")
+                second_exit, second_output = _run_ask("What should I recheck?")
+                refresh_exit, refresh_output = _run_ask("refresh today")
+
+        self.assertEqual(first_exit, 0)
+        self.assertIn("Fresh Today briefing generated.", first_output)
+        self.assertIn("today.analyze_today", first_output)
+
+        self.assertEqual(second_exit, 0)
+        self.assertIn("Using Today state from 0 minutes ago.", second_output)
+        self.assertIn("today_session_cache.reuse", second_output)
+        self.assertNotIn("daily_state.analyze_daily_state", second_output)
+
+        self.assertEqual(refresh_exit, 0)
+        self.assertIn("Fresh Today briefing generated.", refresh_output)
+        self.assertIn("today.analyze_today", refresh_output)
 
     def test_daily_state_missing_baseline_and_second_run_compare_through_cli(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:

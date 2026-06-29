@@ -3,6 +3,7 @@ from __future__ import annotations
 import sys
 import tempfile
 import unittest
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
 
@@ -26,6 +27,7 @@ from ai_market_workstation.models import (  # noqa: E402
     ProviderResult,
 )
 from ai_market_workstation.safety import SafetyViolation, validate_advisory_text  # noqa: E402
+from ai_market_workstation.today import TodayResult, TodaySessionCache  # noqa: E402
 from ai_market_workstation.trade_intel import TradeIntelQuestionFocus  # noqa: E402
 
 
@@ -170,6 +172,9 @@ class InteractionRoutingTests(unittest.TestCase):
             "What should I know today?",
             "Morning briefing",
             "Daily briefing",
+            "refresh today",
+            "latest today",
+            "ignore cache",
         )
 
         for query in cases:
@@ -546,6 +551,183 @@ class InteractionExecutionTests(unittest.TestCase):
         self.assertIn("today.analyze_today", result.plan.engine_paths[0])
         validate_advisory_text(result.output)
 
+    def test_today_followups_reuse_warm_session_cache(self) -> None:
+        now = datetime(2026, 6, 29, 14, 0, tzinfo=UTC)
+        cache = TodaySessionCache(clock=lambda: now)
+        today_result = _today_result_for_interaction()
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "daily_state.sqlite"
+            with patch.object(
+                interaction_module,
+                "analyze_today",
+                return_value=today_result,
+            ) as patched:
+                first = run_interaction(
+                    "Today",
+                    providers="mock",
+                    daily_state_db_path=db_path,
+                    today_session_cache=cache,
+                )
+                recheck = run_interaction(
+                    "What should I recheck?",
+                    providers="mock",
+                    daily_state_db_path=db_path,
+                    today_session_cache=cache,
+                )
+                failed = run_interaction(
+                    "What failed?",
+                    providers="mock",
+                    daily_state_db_path=db_path,
+                    today_session_cache=cache,
+                )
+                why_first = run_interaction(
+                    "Why DRAM first?",
+                    providers="mock",
+                    daily_state_db_path=db_path,
+                    today_session_cache=cache,
+                )
+
+        patched.assert_called_once()
+        self.assertIn("Fresh Today briefing generated.", first.output)
+        for result in (recheck, failed, why_first):
+            with self.subTest(query=result.plan.query):
+                self.assertEqual(result.plan.intent, InteractionIntent.TODAY)
+                self.assertIn("Using Today state from 0 minutes ago.", result.output)
+                self.assertIn("today_session_cache.reuse", result.plan.engine_paths[0])
+
+    def test_refresh_today_forces_fresh_run(self) -> None:
+        now = datetime(2026, 6, 29, 14, 0, tzinfo=UTC)
+        cache = TodaySessionCache(clock=lambda: now)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "daily_state.sqlite"
+            with patch.object(
+                interaction_module,
+                "analyze_today",
+                side_effect=(
+                    _today_result_for_interaction("DRAM"),
+                    _today_result_for_interaction("MRVL"),
+                ),
+            ) as patched:
+                first = run_interaction(
+                    "Today",
+                    providers="mock",
+                    daily_state_db_path=db_path,
+                    today_session_cache=cache,
+                )
+                refreshed = run_interaction(
+                    "refresh today",
+                    providers="mock",
+                    daily_state_db_path=db_path,
+                    today_session_cache=cache,
+                )
+
+        self.assertEqual(patched.call_count, 2)
+        self.assertIn("DRAM", first.output)
+        self.assertIn("MRVL", refreshed.output)
+        self.assertIn("Fresh Today briefing generated.", refreshed.output)
+        self.assertIn("today.analyze_today", refreshed.plan.engine_paths[0])
+
+    def test_stale_followup_fails_closed_without_refreshing(self) -> None:
+        current = datetime(2026, 6, 29, 14, 0, tzinfo=UTC)
+        cache = TodaySessionCache(clock=lambda: current)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "daily_state.sqlite"
+            with patch.object(
+                interaction_module,
+                "analyze_today",
+                return_value=_today_result_for_interaction(),
+            ) as patched:
+                run_interaction(
+                    "Today",
+                    providers="mock",
+                    daily_state_db_path=db_path,
+                    today_session_cache=cache,
+                )
+                current = current + timedelta(minutes=6)
+                stale = run_interaction(
+                    "What should I recheck?",
+                    providers="mock",
+                    daily_state_db_path=db_path,
+                    today_session_cache=cache,
+                )
+
+        patched.assert_called_once()
+        self.assertEqual(stale.plan.intent, InteractionIntent.TODAY)
+        self.assertIn("Today state is stale (6 minutes old).", stale.output)
+        self.assertIn("Refresh Today for the latest state.", stale.output)
+        self.assertIn("today_session_cache.stale", stale.plan.engine_paths[0])
+
+    def test_stale_today_refreshes(self) -> None:
+        current = datetime(2026, 6, 29, 14, 0, tzinfo=UTC)
+        cache = TodaySessionCache(clock=lambda: current)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "daily_state.sqlite"
+            with patch.object(
+                interaction_module,
+                "analyze_today",
+                side_effect=(
+                    _today_result_for_interaction("DRAM"),
+                    _today_result_for_interaction("MRVL"),
+                ),
+            ) as patched:
+                run_interaction(
+                    "Today",
+                    providers="mock",
+                    daily_state_db_path=db_path,
+                    today_session_cache=cache,
+                )
+                current = current + timedelta(minutes=6)
+                refreshed = run_interaction(
+                    "Today",
+                    providers="mock",
+                    daily_state_db_path=db_path,
+                    today_session_cache=cache,
+                )
+
+        self.assertEqual(patched.call_count, 2)
+        self.assertIn("MRVL", refreshed.output)
+        self.assertIn("Fresh Today briefing generated.", refreshed.output)
+
+    def test_non_today_questions_do_not_reuse_warm_cache(self) -> None:
+        now = datetime(2026, 6, 29, 14, 0, tzinfo=UTC)
+        cache = TodaySessionCache(clock=lambda: now)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "daily_state.sqlite"
+            with patch.object(
+                interaction_module,
+                "analyze_today",
+                return_value=_today_result_for_interaction(),
+            ) as patched:
+                run_interaction(
+                    "Today",
+                    providers="mock",
+                    daily_state_db_path=db_path,
+                    today_session_cache=cache,
+                )
+                analysis = run_interaction(
+                    "Analyze DRAM",
+                    providers="mock",
+                    daily_state_db_path=db_path,
+                    today_session_cache=cache,
+                )
+                comparison = run_interaction(
+                    "Compare RGTI and QBTS",
+                    providers="mock",
+                    daily_state_db_path=db_path,
+                    today_session_cache=cache,
+                )
+
+        patched.assert_called_once()
+        self.assertEqual(analysis.plan.intent, InteractionIntent.ANALYSIS)
+        self.assertEqual(comparison.plan.intent, InteractionIntent.SYMBOL_COMPARISON)
+        self.assertNotIn("Using Today state", analysis.output)
+        self.assertNotIn("Using Today state", comparison.output)
+
     def test_premarket_portfolio_request_uses_session_output(self) -> None:
         result = run_interaction("How does the premarket look for my portfolio?", providers="mock")
 
@@ -697,6 +879,24 @@ class InteractionExecutionTests(unittest.TestCase):
         self.assertEqual(result.plan.intent, InteractionIntent.UNKNOWN)
         self.assertEqual(result.analysis_results, ())
         self.assertIn("could not identify a ticker", result.output)
+
+
+def _today_result_for_interaction(symbol: str = "DRAM") -> TodayResult:
+    return TodayResult(
+        top_summary=(
+            "Today has one review priority.",
+            f"Look first: {symbol} — Near confirmation.",
+        ),
+        top_priorities=(
+            f"{symbol} — Near confirmation. Setup is near confirmation. Confidence: 60% - Medium confidence.",
+        ),
+        changed_since_last_review=(
+            "No material change detected since the last comparable review.",
+        ),
+        confidence="Current read: 60% - Medium confidence.",
+        limitations=("Fallback candles affect the current setup read.",),
+        advisory="Research context, not an instruction to trade.",
+    )
 
 
 if __name__ == "__main__":

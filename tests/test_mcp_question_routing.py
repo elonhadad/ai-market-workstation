@@ -12,6 +12,7 @@ from unittest.mock import patch
 
 from ai_market_workstation import mcp_server
 from ai_market_workstation.cli import main as cli_main
+from ai_market_workstation.interaction import clear_today_session_cache
 from ai_market_workstation.models import SnapshotKind
 from ai_market_workstation.storage.portfolio_history import PortfolioHistoryStore
 from tests.fixtures.portfolio_pi3_fixtures import make_pi3_snapshot
@@ -42,6 +43,12 @@ class InProcessCliRunner:
 
 
 class McpQuestionRoutingTests(unittest.TestCase):
+    def setUp(self) -> None:
+        clear_today_session_cache()
+
+    def tearDown(self) -> None:
+        clear_today_session_cache()
+
     def test_primary_mcp_tools_share_completed_question_aware_routing(self) -> None:
         cases = (
             ("What is hurting my portfolio?", "Risk lenses"),
@@ -103,6 +110,24 @@ class McpQuestionRoutingTests(unittest.TestCase):
                 outputs.append(result.text)
             self.assertNotEqual(outputs[0], "")
             self.assertNotEqual(outputs[1], "")
+
+    def test_mcp_reuses_warm_today_for_followups(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            first_runner = InProcessCliRunner(root)
+            second_runner = InProcessCliRunner(root)
+            with patch.dict(os.environ, {"MARKET_PROVIDERS": "mock"}):
+                first = mcp_server.ask_market("Today", runner=first_runner)
+                second = mcp_server.ask_market(
+                    "What failed?",
+                    runner=second_runner,
+                )
+
+        self.assertFalse(first.is_error)
+        self.assertFalse(second.is_error)
+        self.assertIn("Fresh Today briefing generated.", first.text)
+        self.assertIn("Using Today state from 0 minutes ago.", second.text)
+        self.assertNotIn("--force-portfolio", second_runner.commands[0])
 
     def test_tools_list_inventory_is_unchanged(self) -> None:
         response = mcp_server.handle_message(
