@@ -7,6 +7,7 @@ morning briefing surface.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from datetime import UTC, datetime, time, timedelta
 from typing import Callable
@@ -243,6 +244,51 @@ def format_today_with_disclosure(result: TodayResult, disclosure: str) -> str:
     output = rendered.replace("Answer: ", f"Answer: {_sentence(disclosure)}\n", 1)
     validate_trade_intel_text(output)
     return output
+
+
+def format_today_follow_up(
+    result: TodayResult,
+    query: str,
+    disclosure: str,
+) -> str:
+    """Render a focused answer from cached Today state without recomputing it."""
+
+    lowered = query.lower()
+    if symbol := _why_first_symbol(query):
+        sections = _why_first_sections(result, symbol)
+    elif "show confidence caps" in lowered:
+        sections = _confidence_caps_sections(result)
+    elif "explain the limitations" in lowered:
+        sections = _limitations_sections(result)
+    elif "show top priorities again" in lowered or "which one should i look at first" in lowered:
+        sections = _top_priority_sections(result)
+    elif "what should i recheck" in lowered:
+        sections = _recheck_sections(result)
+    elif "what changed" in lowered:
+        sections = _changed_sections(result)
+    elif topic := _transition_topic(lowered):
+        sections = _transition_topic_sections(result, topic)
+    elif _looks_like_data_limited_follow_up(lowered):
+        sections = _data_limited_sections(result)
+    else:
+        sections = _top_priority_sections(result)
+
+    rendered_sections = {
+        **sections,
+        "Advisory": result.advisory,
+    }
+    answer = rendered_sections["Answer"]
+    rendered_sections = {
+        **rendered_sections,
+        "Answer": f"{_sentence(disclosure)}\n{answer}",
+    }
+    rendered = "\n\n".join(
+        _render_section(title, body)
+        for title, body in rendered_sections.items()
+    )
+    assert_safe_response(rendered_sections)
+    validate_trade_intel_text(rendered)
+    return rendered
 
 
 def format_stale_today_session(age_minutes: int) -> str:
@@ -501,6 +547,129 @@ def _format_changed_line(transition: DailyStateTransition) -> str:
     )
 
 
+def _why_first_sections(result: TodayResult, symbol: str) -> dict[str, str]:
+    priority = _priority_for_symbol(result, symbol)
+    if priority is None:
+        top = _symbol_list_from_priorities(result.top_priorities)
+        evidence = (
+            "Current top Today priorities: " + top + "."
+            if top
+            else "No current top Today priorities are available from cached state."
+        )
+        return {
+            "Answer": f"{symbol} is not one of the current top Today priorities.",
+            "Evidence": evidence,
+            "Confidence": _today_text(result.confidence),
+            "Limitations": _formatted_limitations(result),
+        }
+
+    return {
+        "Answer": (
+            f"{symbol} appears first because it is the first cached Today priority."
+        ),
+        "Evidence": _today_text(priority),
+        "Confidence": _today_text(result.confidence),
+        "Limitations": _formatted_limitations(result),
+    }
+
+
+def _recheck_sections(result: TodayResult) -> dict[str, str]:
+    return {
+        "Answer": "Recheck the current top Today priorities first.",
+        "Recheck": _format_lines(
+            tuple(_today_text(priority) for priority in result.top_priorities),
+            empty="No current top Today priorities are available.",
+        ),
+        "Confidence": _today_text(result.confidence),
+        "Limitations": _formatted_limitations(result),
+    }
+
+
+def _confidence_caps_sections(result: TodayResult) -> dict[str, str]:
+    return {
+        "Answer": "Here are the cached Today confidence and caps.",
+        "Confidence": _today_text(result.confidence),
+    }
+
+
+def _limitations_sections(result: TodayResult) -> dict[str, str]:
+    return {
+        "Answer": "Here are the cached Today limitations and data-quality notes.",
+        "Limitations": _formatted_limitations(result),
+    }
+
+
+def _changed_sections(result: TodayResult) -> dict[str, str]:
+    return {
+        "Answer": _changed_answer(result.changed_since_last_review),
+        "Changed since last review": _format_lines(
+            tuple(_today_text(line) for line in result.changed_since_last_review),
+            empty="No change information is available.",
+        ),
+        "Confidence": _today_text(result.confidence),
+        "Limitations": _formatted_limitations(result),
+    }
+
+
+def _top_priority_sections(result: TodayResult) -> dict[str, str]:
+    return {
+        "Answer": "Here are the cached Today top priorities.",
+        "Top priorities": _format_lines(
+            tuple(_today_text(priority) for priority in result.top_priorities),
+            empty="No current top Today priorities are available.",
+        ),
+        "Confidence": _today_text(result.confidence),
+        "Limitations": _formatted_limitations(result),
+    }
+
+
+def _data_limited_sections(result: TodayResult) -> dict[str, str]:
+    data_limited_priorities = tuple(
+        _today_text(priority)
+        for priority in result.top_priorities
+        if "data-limited" in priority.lower() or "data limited" in priority.lower()
+    )
+    data_limitations = tuple(
+        _today_text(limitation)
+        for limitation in result.limitations
+        if _is_data_quality_limitation(limitation)
+    )
+    if data_limited_priorities or data_limitations:
+        details = (*data_limited_priorities, *data_limitations)
+    else:
+        details = (
+            "Data-limited details are summarized in limitations; no dedicated per-symbol data-limited detail is available in cached Today state.",
+        )
+    return {
+        "Answer": "Here is the cached Today data-limited view.",
+        "Data limited": _format_lines(details),
+        "Confidence": _today_text(result.confidence),
+        "Limitations": _formatted_limitations(result),
+    }
+
+
+def _transition_topic_sections(
+    result: TodayResult,
+    topic: tuple[str, str],
+) -> dict[str, str]:
+    label, empty_answer = topic
+    matches = tuple(
+        _today_text(line)
+        for line in (*result.changed_since_last_review, *result.top_priorities)
+        if label.lower() in line.lower()
+    )
+    return {
+        "Answer": (
+            f"{label} items in cached Today state."
+            if matches
+            else empty_answer
+        ),
+        "Evidence": _format_lines(matches, empty="No matching cached Today item was found."),
+        "Confidence": _today_text(result.confidence),
+        "Limitations": _formatted_limitations(result),
+    }
+
+
 def _lane_label(lane: AttentionLane) -> str:
     labels = {
         AttentionLane.PORTFOLIO_ATTENTION: "Portfolio attention",
@@ -578,6 +747,102 @@ def _render_section(title: str, body: str) -> str:
     return f"{title}: {body}"
 
 
+def _formatted_limitations(result: TodayResult) -> str:
+    return _format_lines(
+        tuple(_today_text(limitation) for limitation in result.limitations),
+        empty="No limitations were reported in cached Today state.",
+    )
+
+
+def _why_first_symbol(query: str) -> str:
+    match = re.search(r"\bwhy\s+([A-Za-z][A-Za-z0-9.]{0,5})\s+first\b", query, re.IGNORECASE)
+    return match.group(1).upper() if match else ""
+
+
+def _priority_for_symbol(result: TodayResult, symbol: str) -> str | None:
+    prefix = f"{symbol.upper()} "
+    return next(
+        (
+            priority
+            for priority in result.top_priorities
+            if priority.upper().startswith(prefix)
+            or priority.upper().startswith(f"{symbol.upper()}—")
+            or priority.upper().startswith(f"{symbol.upper()} —")
+        ),
+        None,
+    )
+
+
+def _symbol_list_from_priorities(priorities: tuple[str, ...]) -> str:
+    symbols = []
+    for priority in priorities:
+        symbol = priority.split(" ", 1)[0].strip("—:,. ")
+        if symbol:
+            symbols.append(symbol)
+    return ", ".join(dict.fromkeys(symbols))
+
+
+def _changed_answer(changed: tuple[str, ...]) -> str:
+    if not changed:
+        return "No cached change information is available."
+    first = changed[0]
+    if first.startswith("No material change"):
+        return "No material change is present in cached Today state."
+    if first.startswith("Unavailable"):
+        return _today_text(first)
+    return "Cached Today change information is below."
+
+
+def _looks_like_data_limited_follow_up(lowered: str) -> bool:
+    return (
+        "data-limited" in lowered
+        or "data limited" in lowered
+        or "less data-limited" in lowered
+        or "less data limited" in lowered
+        or "no longer data-limited" in lowered
+        or "no longer data limited" in lowered
+    )
+
+
+def _transition_topic(lowered: str) -> tuple[str, str] | None:
+    if "got stronger" in lowered:
+        return ("Stronger", "No stronger items are present in cached Today state.")
+    if "got weaker" in lowered:
+        return ("Weaker", "No weaker items are present in cached Today state.")
+    if "failed" in lowered:
+        return ("Failed setup", "No failed setups are present in cached Today state.")
+    if "revived" in lowered:
+        return ("Revived", "No revived setups are present in cached Today state.")
+    if "near confirmation" in lowered:
+        return ("Near confirmation", "No near-confirmation items are present in cached Today state.")
+    if "became data-limited" in lowered or "became data limited" in lowered:
+        return ("Newly data-limited", "No newly data-limited items are present in cached Today state.")
+    if "no longer data-limited" in lowered or "no longer data limited" in lowered:
+        return ("Data recovered", "No data-recovered items are present in cached Today state.")
+    return None
+
+
+def _is_data_quality_limitation(value: str) -> bool:
+    lowered = value.lower()
+    return any(
+        marker in lowered
+        for marker in (
+            "data-limited",
+            "data limited",
+            "fallback",
+            "stale",
+            "delayed",
+            "unavailable",
+            "missing",
+            "volume",
+            "news",
+            "catalyst",
+            "confidence cap",
+            "caps",
+        )
+    )
+
+
 def _cap_label(cap: str) -> str:
     if cap in _CAP_LABELS:
         return _CAP_LABELS[cap]
@@ -592,10 +857,13 @@ def _cap_label(cap: str) -> str:
 
 def _today_text(value: str) -> str:
     return (
-        value.replace("Daily State", "Today")
+        value.replace("MV-TIC setup read", "setup read")
+        .replace("Daily State", "Today")
         .replace("Daily Attention", "current attention scan")
         .replace("MV-TIC", "setup read")
         .replace("PI-1", "portfolio context")
+        .replace("PI-2", "stored portfolio history")
+        .replace("PI-3", "portfolio review")
     )
 
 

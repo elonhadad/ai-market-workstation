@@ -595,6 +595,46 @@ class InteractionExecutionTests(unittest.TestCase):
                 self.assertEqual(result.plan.intent, InteractionIntent.TODAY)
                 self.assertIn("Using Today state from 0 minutes ago.", result.output)
                 self.assertIn("today_session_cache.reuse", result.plan.engine_paths[0])
+        self.assertIn("\n\nRecheck:", recheck.output)
+        self.assertNotIn("\n\nChanged since last review:", recheck.output)
+        self.assertIn("DRAM appears first", why_first.output)
+        self.assertNotIn("\n\nTop priorities:", why_first.output)
+
+    def test_today_cached_followup_does_not_call_providers_or_today_analysis(self) -> None:
+        now = datetime(2026, 6, 29, 14, 0, tzinfo=UTC)
+        cache = TodaySessionCache(clock=lambda: now)
+        today_result = _today_result_for_interaction()
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "daily_state.sqlite"
+            with patch.object(
+                interaction_module,
+                "analyze_today",
+                return_value=today_result,
+            ):
+                run_interaction(
+                    "Today",
+                    providers="mock",
+                    daily_state_db_path=db_path,
+                    today_session_cache=cache,
+                )
+
+            with (
+                patch.object(interaction_module, "analyze_today") as analyze_patched,
+                patch.object(interaction_module, "build_mock_router") as router_patched,
+            ):
+                follow_up = run_interaction(
+                    "Show confidence caps.",
+                    providers="mock",
+                    daily_state_db_path=db_path,
+                    today_session_cache=cache,
+                )
+
+        analyze_patched.assert_not_called()
+        router_patched.assert_not_called()
+        self.assertIn("Using Today state from 0 minutes ago.", follow_up.output)
+        self.assertIn("\n\nConfidence:", follow_up.output)
+        self.assertNotIn("\n\nTop priorities:", follow_up.output)
 
     def test_refresh_today_forces_fresh_run(self) -> None:
         now = datetime(2026, 6, 29, 14, 0, tzinfo=UTC)

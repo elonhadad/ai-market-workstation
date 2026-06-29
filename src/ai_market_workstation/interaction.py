@@ -74,6 +74,7 @@ from ai_market_workstation.today import (
     analyze_today,
     format_stale_today_session,
     format_today,
+    format_today_follow_up,
     format_today_with_disclosure,
 )
 from ai_market_workstation.trade_intel import (
@@ -793,8 +794,9 @@ def _try_today_follow_up_reuse(
     lookup = today_cache.get(today_cache_key)
     if lookup.warm and lookup.result is not None:
         plan = _today_reuse_plan(query, lookup.age_minutes)
-        output = format_today_with_disclosure(
+        output = format_today_follow_up(
             lookup.result,
+            query,
             _reuse_today_disclosure(lookup.age_minutes),
         )
         assert_safe_response({"Today": output})
@@ -1226,7 +1228,7 @@ def _today_engine_path() -> str:
 def _today_reuse_engine_path(age_minutes: int) -> str:
     return (
         "interaction.run_interaction -> today_session_cache.reuse "
-        f"(age={age_minutes}m) -> today.format_today -> safety.assert_safe_response"
+        f"(age={age_minutes}m) -> today.format_today_follow_up -> safety.assert_safe_response"
     )
 
 

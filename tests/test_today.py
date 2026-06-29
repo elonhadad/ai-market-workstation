@@ -19,6 +19,7 @@ from ai_market_workstation.today import (
     TodayResult,
     TodaySessionCache,
     analyze_today,
+    format_today_follow_up,
     format_stale_today_session,
     format_today,
     format_today_with_disclosure,
@@ -251,6 +252,158 @@ class TodayCockpitTests(unittest.TestCase):
 
         self.assertTrue(output.startswith("Answer: Using Today state from 2 minutes ago."))
 
+    def test_followup_why_symbol_first_uses_cached_top_priority_only(self) -> None:
+        output = format_today_follow_up(
+            _today_result(),
+            "Why DRAM first?",
+            "Using Today state from 0 minutes ago.",
+        )
+
+        self.assertTrue(output.startswith("Answer: Using Today state from 0 minutes ago."))
+        self.assertIn("DRAM appears first", output)
+        self.assertIn("\n\nEvidence: DRAM", output)
+        self.assertIn("\n\nConfidence:", output)
+        self.assertIn("\n\nLimitations:", output)
+        self.assertIn("\n\nAdvisory:", output)
+        self.assertNotIn("\n\nTop priorities:", output)
+        self.assertNotIn("\n\nChanged since last review:", output)
+
+    def test_followup_why_unknown_symbol_fails_closed_from_cache(self) -> None:
+        output = format_today_follow_up(
+            _today_result(),
+            "Why QBTS first?",
+            "Using Today state from 0 minutes ago.",
+        )
+
+        self.assertIn("QBTS is not one of the current top Today priorities.", output)
+        self.assertIn("Current top Today priorities: DRAM.", output)
+        self.assertNotIn("\n\nTop priorities:", output)
+
+    def test_followup_recheck_returns_compact_review_list(self) -> None:
+        output = format_today_follow_up(
+            _today_result(),
+            "What should I recheck?",
+            "Using Today state from 0 minutes ago.",
+        )
+
+        self.assertIn("\n\nRecheck: DRAM", output)
+        self.assertNotIn("\n\nTop priorities:", output)
+        self.assertNotIn("\n\nChanged since last review:", output)
+
+    def test_followup_confidence_caps_returns_confidence_only(self) -> None:
+        result = _today_result(
+            confidence=(
+                "Current read: 40% - Low confidence. "
+                "Caps: analysis fallback candles; setup read capped at 45 because stale data."
+            )
+        )
+
+        output = format_today_follow_up(
+            result,
+            "Show confidence caps.",
+            "Using Today state from 0 minutes ago.",
+        )
+
+        self.assertIn("\n\nConfidence:", output)
+        self.assertIn("Caps:", output)
+        self.assertNotIn("\n\nTop priorities:", output)
+        self.assertNotIn("\n\nLimitations:", output)
+        self.assertNotIn("\n\nChanged since last review:", output)
+
+    def test_followup_explain_limitations_returns_limitations_only(self) -> None:
+        result = _today_result(
+            limitations=(
+                "Daily State baseline was unavailable.",
+                "MV-TIC setup read used fallback candles.",
+            )
+        )
+
+        output = format_today_follow_up(
+            result,
+            "Explain the limitations.",
+            "Using Today state from 0 minutes ago.",
+        )
+
+        self.assertIn("\n\nLimitations:", output)
+        self.assertIn("Today baseline was unavailable.", output)
+        self.assertIn("setup read used fallback candles.", output)
+        self.assertNotIn("Daily State", output)
+        self.assertNotIn("MV-TIC", output)
+        self.assertNotIn("\n\nTop priorities:", output)
+        self.assertNotIn("\n\nConfidence:", output)
+
+    def test_followup_changed_returns_changed_section_only(self) -> None:
+        output = format_today_follow_up(
+            _today_result(
+                changed_since_last_review=(
+                    "DRAM: Data recovered. Setup read is less data-limited.",
+                )
+            ),
+            "What changed?",
+            "Using Today state from 0 minutes ago.",
+        )
+
+        self.assertIn("\n\nChanged since last review:", output)
+        self.assertIn("DRAM: Data recovered.", output)
+        self.assertNotIn("\n\nTop priorities:", output)
+
+    def test_followup_show_top_priorities_returns_priorities_only(self) -> None:
+        output = format_today_follow_up(
+            _today_result(),
+            "Show top priorities again.",
+            "Using Today state from 0 minutes ago.",
+        )
+
+        self.assertIn("\n\nTop priorities:", output)
+        self.assertIn("DRAM", output)
+        self.assertNotIn("\n\nChanged since last review:", output)
+
+    def test_followup_data_limited_uses_cached_data_quality_details(self) -> None:
+        result = _today_result(
+            top_priorities=(
+                "DRAM — Data-limited. Current setup interpretation is data-limited. Confidence: 27% - Low confidence.",
+            ),
+            limitations=(
+                "Fallback candles affect the current setup read.",
+                "Volume is unavailable.",
+            ),
+        )
+
+        output = format_today_follow_up(
+            result,
+            "What is data-limited?",
+            "Using Today state from 0 minutes ago.",
+        )
+
+        self.assertIn("\n\nData limited:", output)
+        self.assertIn("DRAM", output)
+        self.assertIn("Fallback candles", output)
+        self.assertNotIn("\n\nTop priorities:", output)
+
+    def test_followup_output_has_no_internal_engine_names_or_action_wording(self) -> None:
+        result = _today_result(
+            confidence="Current read: 45% - Low confidence. MV-TIC cap applied.",
+            limitations=(
+                "PI-1 context is unavailable.",
+                "PI-2 baseline is unavailable.",
+                "PI-3 review is unavailable.",
+                "Daily Attention analysis used fallback candles.",
+                "Daily State comparison is unavailable.",
+            ),
+        )
+
+        output = format_today_follow_up(
+            result,
+            "Why DRAM first?",
+            "Using Today state from 0 minutes ago.",
+        )
+
+        for internal_name in ("PI-1", "PI-2", "PI-3", "MV-TIC", "Daily Attention", "Daily State"):
+            self.assertNotIn(internal_name, output)
+        for forbidden in ("buy", "sell", "add to", "trim", "enter here", "exit here", "stop-loss", "take-profit"):
+            self.assertNotIn(forbidden, output.lower())
+        self.assertIn("Research context, not an instruction to trade.", output)
+
     def test_stale_session_output_fails_closed(self) -> None:
         output = format_stale_today_session(7)
 
@@ -292,15 +445,24 @@ def analyze_today_from_state(state_result: DailyStateResult) -> TodayResult:
         return analyze_today("Today", object())
 
 
-def _today_result() -> TodayResult:
+def _today_result(
+    *,
+    top_priorities: tuple[str, ...] | None = None,
+    changed_since_last_review: tuple[str, ...] | None = None,
+    confidence: str = "Current read: 60% - Medium confidence.",
+    limitations: tuple[str, ...] = ("Fallback candles affect the current setup read.",),
+) -> TodayResult:
     return TodayResult(
         top_summary=("Today has one priority.", "Look first: DRAM — Near confirmation."),
-        top_priorities=(
-            "DRAM — Near confirmation. Setup is near confirmation. Confidence: 60% - Medium confidence.",
+        top_priorities=top_priorities or (
+            "DRAM — Near confirmation. Setup is near confirmation. "
+            "Confidence: 60% - Medium confidence.",
         ),
-        changed_since_last_review=("No material change detected since the last comparable review.",),
-        confidence="Current read: 60% - Medium confidence.",
-        limitations=("Fallback candles affect the current setup read.",),
+        changed_since_last_review=changed_since_last_review or (
+            "No material change detected since the last comparable review.",
+        ),
+        confidence=confidence,
+        limitations=limitations,
         advisory="Research context, not an instruction to trade.",
     )
 
