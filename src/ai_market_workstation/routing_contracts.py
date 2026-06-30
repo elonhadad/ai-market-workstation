@@ -12,6 +12,7 @@ from enum import Enum
 
 class QuestionCategory(str, Enum):
     TODAY = "today"
+    EVENT_MODE = "event_mode"
     GENERAL_SYMBOL_ANALYSIS = "general_symbol_analysis"
     MV_TIC_SETUP_VALIDATION = "mv_tic_setup_validation"
     MV_TIC_INVALIDATION = "mv_tic_invalidation"
@@ -33,6 +34,7 @@ class QuestionCategory(str, Enum):
 
 class RoutingOwner(str, Enum):
     TODAY = "today"
+    EVENT_MODE = "event_mode"
     SYMBOL_ANALYSIS = "symbol_analysis"
     MV_TIC = "mv_tic"
     SYMBOL_COMPARISON = "symbol_comparison"
@@ -48,6 +50,7 @@ class RoutingOwner(str, Enum):
 
 class RoutingDestination(str, Enum):
     TODAY = "today"
+    EVENT_MODE = "event_mode"
     SYMBOL_ANALYSIS = "symbol_analysis"
     MV_TIC_SETUP_VALIDATION = "mv_tic_setup_validation"
     MV_TIC_INVALIDATION = "mv_tic_invalidation"
@@ -97,6 +100,12 @@ ROUTING_CONTRACTS = (
         RoutingOwner.TODAY,
         RoutingDestination.TODAY,
         "Primary one-screen Today Cockpit briefing over existing portfolio and setup state.",
+    ),
+    RoutingContract(
+        QuestionCategory.EVENT_MODE,
+        RoutingOwner.EVENT_MODE,
+        RoutingDestination.EVENT_MODE,
+        "Single-symbol incident briefing for urgent move, setup, or data-quality events.",
     ),
     RoutingContract(
         QuestionCategory.GENERAL_SYMBOL_ANALYSIS,
@@ -239,6 +248,32 @@ _TODAY_HINTS = (
     "current today",
     "ignore cache",
     "new today",
+)
+_EVENT_HINTS = (
+    "what happened to",
+    "why is",
+    "moving",
+    "dropped",
+    "drop hard",
+    "dropped hard",
+    "gap up",
+    "gaps up",
+    "gapped up",
+    "gap down",
+    "gapped down",
+    "move serious",
+    "this move serious",
+    "setup break",
+    "setup broke",
+    "setup failed",
+    "did the setup break",
+    "did the setup fail",
+    "did it break",
+    "did it fail",
+    "did it revive",
+    "revived",
+    "revive",
+    "what changed on",
 )
 _MV_TIC_INVALIDATION_HINTS = (
     "invalidate",
@@ -507,6 +542,7 @@ def resolve_routing_contract(
     )
     daily_state_requested = _looks_like_daily_state_question(normalized_query)
     today_requested = _looks_like_today_question(normalized_query)
+    event_requested = _looks_like_event_mode_question(normalized_query)
 
     if comparison_requested:
         if symbol_count < 2:
@@ -554,6 +590,22 @@ def resolve_routing_contract(
             normalized_symbols,
             "Primary Today Cockpit language has Today ownership.",
         )
+
+    if event_requested and symbol_count == 1:
+        return _resolution(
+            QuestionCategory.EVENT_MODE,
+            normalized_query,
+            normalized_symbols,
+            "Single-symbol event language has Event Mode ownership.",
+        )
+    if event_requested and not daily_state_requested:
+        if symbol_count != 1:
+            return _resolution(
+                QuestionCategory.UNKNOWN,
+                normalized_query,
+                normalized_symbols,
+                "Event Mode requires exactly one identified symbol.",
+            )
 
     pi3_specific_matches = tuple(
         category
@@ -727,6 +779,14 @@ def _contains_any(query: str, hints: tuple[str, ...]) -> bool:
 
 def _looks_like_today_question(query: str) -> bool:
     return query == "today" or _contains_any(query, _TODAY_HINTS)
+
+
+def _looks_like_event_mode_question(query: str) -> bool:
+    if not _contains_any(query, _EVENT_HINTS):
+        return False
+    if "why is" in query and " moving" not in query:
+        return False
+    return True
 
 
 def _looks_like_daily_state_question(query: str) -> bool:

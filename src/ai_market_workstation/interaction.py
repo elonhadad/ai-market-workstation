@@ -28,6 +28,14 @@ from ai_market_workstation.daily_state import (
     analyze_daily_state,
     format_daily_state,
 )
+from ai_market_workstation.event_mode import (
+    EventModeResult,
+    EventSessionCache,
+    analyze_event_from_analysis,
+    build_event_from_today,
+    format_event_mode_with_disclosure,
+    format_stale_event_session,
+)
 from ai_market_workstation.market_session import format_israel_time
 from ai_market_workstation.models import (
     AnalysisMode,
@@ -87,6 +95,7 @@ from ai_market_workstation.trade_intel import (
 
 class InteractionIntent(str, Enum):
     TODAY = "today"
+    EVENT_MODE = "event_mode"
     ANALYSIS = "analysis"
     TRADE_INTEL = "trade_intel"
     SYMBOL_COMPARISON = "symbol_comparison"
@@ -130,6 +139,7 @@ class InteractionResult:
     daily_attention_result: DailyAttentionResult | None = None
     daily_state_result: DailyStateResult | None = None
     today_result: TodayResult | None = None
+    event_result: EventModeResult | None = None
 
 
 _TOKEN_RE = re.compile(r"\b[A-Za-z][A-Za-z0-9.]{0,5}\b")
@@ -269,6 +279,7 @@ _DEFAULT_SYMBOLS = {
     "WGMI",
 }
 _DEFAULT_TODAY_SESSION_CACHE = TodaySessionCache()
+_DEFAULT_EVENT_SESSION_CACHE = EventSessionCache()
 _TODAY_REFRESH_HINTS = (
     "refresh today",
     "update today",
@@ -327,6 +338,7 @@ def clear_today_session_cache() -> None:
     """Clear the in-process Today warm session cache."""
 
     _DEFAULT_TODAY_SESSION_CACHE.clear()
+    _DEFAULT_EVENT_SESSION_CACHE.clear()
 
 
 def route_query(
@@ -371,6 +383,16 @@ def route_query(
             engine_paths=(_today_engine_path(),),
             reason=routing_resolution.reason,
             routing_destination=RoutingDestination.TODAY,
+        )
+    if routing_resolution.contract.destination is RoutingDestination.EVENT_MODE:
+        return InteractionPlan(
+            query=clean_query,
+            intent=InteractionIntent.EVENT_MODE,
+            symbols=symbols,
+            mode=AnalysisMode.DEEP,
+            engine_paths=tuple(_event_engine_path(symbol) for symbol in symbols),
+            reason=routing_resolution.reason,
+            routing_destination=RoutingDestination.EVENT_MODE,
         )
     if routing_resolution.contract.destination is RoutingDestination.DAILY_ATTENTION:
         return InteractionPlan(
@@ -502,6 +524,7 @@ def run_interaction(
     portfolio_scope_id: str = DEFAULT_PORTFOLIO_SCOPE_ID,
     symbols_config_path: str | Path = "config/symbols.yaml",
     today_session_cache: TodaySessionCache | None = None,
+    event_session_cache: EventSessionCache | None = None,
 ) -> InteractionResult:
     """Run a natural-language prompt through the existing engine path."""
 
@@ -510,6 +533,7 @@ def run_interaction(
 
     clean_query = " ".join(query.split())
     today_cache = today_session_cache or _DEFAULT_TODAY_SESSION_CACHE
+    event_cache = event_session_cache or _DEFAULT_EVENT_SESSION_CACHE
     today_cache_key = _today_cache_key(
         providers=providers,
         config_path=config_path,
@@ -525,6 +549,14 @@ def run_interaction(
         )
         if cached_follow_up is not None:
             return cached_follow_up
+        cached_event = _try_event_follow_up_reuse(
+            clean_query,
+            event_cache=event_cache,
+            today_cache_key=today_cache_key,
+            symbols_config_path=symbols_config_path,
+        )
+        if cached_event is not None:
+            return cached_event
 
     plan = (
         force_portfolio_query(query)
@@ -582,6 +614,17 @@ def run_interaction(
             degraded=degraded,
             daily_state_db_path=daily_state_db_path,
             today_session_cache=today_cache,
+            today_cache_key=today_cache_key,
+        )
+
+    if plan.intent is InteractionIntent.EVENT_MODE:
+        return _run_event_interaction(
+            plan,
+            providers=providers,
+            config_path=config_path,
+            degraded=degraded,
+            today_session_cache=today_cache,
+            event_session_cache=event_cache,
             today_cache_key=today_cache_key,
         )
 
@@ -794,6 +837,81 @@ def _run_today_interaction(
     )
 
 
+def _run_event_interaction(
+    plan: InteractionPlan,
+    *,
+    providers: str,
+    config_path: str,
+    degraded: bool,
+    today_session_cache: TodaySessionCache,
+    event_session_cache: EventSessionCache,
+    today_cache_key: tuple[str, ...],
+) -> InteractionResult:
+    if len(plan.symbols) != 1:
+        raise ValueError("Event Mode interaction plan requires exactly one symbol.")
+    symbol = plan.symbols[0]
+    event_key = _event_cache_key(today_cache_key, symbol)
+    event_lookup = event_session_cache.get(event_key)
+    if event_lookup.warm and event_lookup.result is not None:
+        output = format_event_mode_with_disclosure(
+            event_lookup.result,
+            _reuse_event_disclosure(event_lookup.age_minutes),
+        )
+        assert_safe_response({"Event Mode": output})
+        return InteractionResult(
+            plan=_event_reuse_plan(plan.query, symbol, event_lookup.age_minutes),
+            output=output,
+            event_result=event_lookup.result,
+        )
+
+    today_lookup = today_session_cache.get(today_cache_key)
+    if today_lookup.warm and today_lookup.result is not None:
+        event_result = build_event_from_today(
+            today_lookup.result,
+            plan.query,
+            symbol,
+        )
+        if event_result is not None:
+            event_session_cache.store(event_key, event_result)
+            output = format_event_mode_with_disclosure(
+                event_result,
+                _reuse_today_disclosure(today_lookup.age_minutes),
+            )
+            assert_safe_response({"Event Mode": output})
+            return InteractionResult(
+                plan=_event_today_reuse_plan(
+                    plan.query,
+                    symbol,
+                    today_lookup.age_minutes,
+                ),
+                output=output,
+                today_result=today_lookup.result,
+                event_result=event_result,
+            )
+
+    request = AnalysisRequest(symbol=symbol, mode=AnalysisMode.DEEP, degraded=degraded)
+    analysis = (
+        analyze_with_mocks(request)
+        if providers == "mock"
+        else analyze_with_configured_providers(request, config_path=config_path)
+    )
+    trade_intel = analyze_trade_intel_from_analysis(analysis, plan.query)
+    event_result = analyze_event_from_analysis(plan.query, analysis, trade_intel)
+    event_session_cache.store(event_key, event_result)
+    output = format_event_mode_with_disclosure(
+        event_result,
+        "Fresh Event Mode briefing generated.",
+    )
+    assert_safe_response({"Event Mode": output})
+    return InteractionResult(
+        plan=plan,
+        output=output,
+        analysis_results=(analysis,),
+        trade_intel_results=(trade_intel,),
+        event_result=event_result,
+    )
+
+
 def _try_today_follow_up_reuse(
     query: str,
     *,
@@ -825,6 +943,52 @@ def _try_today_follow_up_reuse(
     return None
 
 
+def _try_event_follow_up_reuse(
+    query: str,
+    *,
+    event_cache: EventSessionCache,
+    today_cache_key: tuple[str, ...],
+    symbols_config_path: str | Path,
+) -> InteractionResult | None:
+    lowered = query.lower()
+    if not _looks_like_event_request(lowered) and not _looks_like_event_follow_up(lowered):
+        return None
+    symbols = _extract_symbols(query, symbols_config_path=str(symbols_config_path))
+    lookup = (
+        event_cache.get(_event_cache_key(today_cache_key, symbols[0]))
+        if len(symbols) == 1
+        else event_cache.latest()
+    )
+    if lookup.warm and lookup.result is not None:
+        output = format_event_mode_with_disclosure(
+            lookup.result,
+            _reuse_event_disclosure(lookup.age_minutes),
+        )
+        assert_safe_response({"Event Mode": output})
+        return InteractionResult(
+            plan=_event_reuse_plan(
+                query,
+                lookup.result.symbol,
+                lookup.age_minutes,
+            ),
+            output=output,
+            event_result=lookup.result,
+        )
+    if lookup.stale:
+        output = format_stale_event_session(lookup.age_minutes)
+        assert_safe_response({"Event Mode": output})
+        return InteractionResult(
+            plan=_event_stale_plan(
+                query,
+                lookup.result.symbol if lookup.result is not None else "",
+                lookup.age_minutes,
+            ),
+            output=output,
+            event_result=lookup.result,
+        )
+    return None
+
+
 def _today_cache_key(
     *,
     providers: str,
@@ -843,8 +1007,58 @@ def _today_cache_key(
     )
 
 
+def _event_cache_key(today_cache_key: tuple[str, ...], symbol: str) -> tuple[str, ...]:
+    return (*today_cache_key, "event", symbol.upper())
+
+
 def _is_today_refresh_query(lowered_query: str) -> bool:
     return any(hint in lowered_query for hint in _TODAY_REFRESH_HINTS)
+
+
+def _looks_like_event_request(lowered_query: str) -> bool:
+    return any(
+        hint in lowered_query
+        for hint in (
+            "what happened to",
+            "why is",
+            " moving",
+            "dropped",
+            "dropped hard",
+            "gap up",
+            "gaps up",
+            "gapped up",
+            "gap down",
+            "gapped down",
+            "move serious",
+            "this move serious",
+            "setup break",
+            "setup broke",
+            "setup failed",
+            "did the setup break",
+            "did the setup fail",
+            "did it break",
+            "did it fail",
+            "did it revive",
+            "revived",
+            "revive",
+            "what changed on",
+        )
+    ) and ("why is" not in lowered_query or " moving" in lowered_query)
+
+
+def _looks_like_event_follow_up(lowered_query: str) -> bool:
+    normalized = lowered_query.strip(" ?.!")
+    return normalized in {
+        "is this move serious",
+        "is that serious",
+        "is this serious",
+        "did the setup break",
+        "did it break",
+        "did it fail",
+        "did it revive",
+        "what should i recheck for this event",
+        "what changed on this",
+    }
 
 
 def _is_today_follow_up_query(lowered_query: str) -> bool:
@@ -903,8 +1117,52 @@ def _today_stale_plan(query: str, age_minutes: int) -> InteractionPlan:
     )
 
 
+def _event_reuse_plan(query: str, symbol: str, age_minutes: int) -> InteractionPlan:
+    return InteractionPlan(
+        query=" ".join(query.split()),
+        intent=InteractionIntent.EVENT_MODE,
+        symbols=(symbol.upper(),) if symbol else (),
+        mode=AnalysisMode.DEEP,
+        engine_paths=(_event_reuse_engine_path(age_minutes),),
+        reason="Warm Event Mode state was reused for an event follow-up.",
+        routing_destination=RoutingDestination.EVENT_MODE,
+    )
+
+
+def _event_today_reuse_plan(
+    query: str,
+    symbol: str,
+    age_minutes: int,
+) -> InteractionPlan:
+    return InteractionPlan(
+        query=" ".join(query.split()),
+        intent=InteractionIntent.EVENT_MODE,
+        symbols=(symbol.upper(),),
+        mode=AnalysisMode.DEEP,
+        engine_paths=(_event_today_reuse_engine_path(age_minutes),),
+        reason="Warm Today state was sufficient for this single-symbol event briefing.",
+        routing_destination=RoutingDestination.EVENT_MODE,
+    )
+
+
+def _event_stale_plan(query: str, symbol: str, age_minutes: int) -> InteractionPlan:
+    return InteractionPlan(
+        query=" ".join(query.split()),
+        intent=InteractionIntent.EVENT_MODE,
+        symbols=(symbol.upper(),) if symbol else (),
+        mode=AnalysisMode.DEEP,
+        engine_paths=(_event_stale_engine_path(age_minutes),),
+        reason="Warm Event Mode state is stale; follow-up failed closed.",
+        routing_destination=RoutingDestination.EVENT_MODE,
+    )
+
+
 def _reuse_today_disclosure(age_minutes: int) -> str:
     return f"Using Today state from {_minute_label(age_minutes)} ago."
+
+
+def _reuse_event_disclosure(age_minutes: int) -> str:
+    return f"Using Event Mode state from {_minute_label(age_minutes)} ago."
 
 
 def _minute_label(age_minutes: int) -> str:
@@ -1258,10 +1516,43 @@ def _today_engine_path() -> str:
     )
 
 
+def _event_engine_path(symbol: str) -> str:
+    return (
+        "interaction.route_query -> routing_contracts.resolve_routing_contract -> "
+        f"event_mode({symbol}).analyze_with_mocks/analyze_with_configured_providers -> "
+        "trade_intel.analyze_trade_intel_from_analysis -> "
+        "event_mode.analyze_event_from_analysis -> event_mode.format_event_mode -> "
+        "safety.assert_safe_response"
+    )
+
+
 def _today_reuse_engine_path(age_minutes: int) -> str:
     return (
         "interaction.run_interaction -> today_session_cache.reuse "
         f"(age={age_minutes}m) -> today.format_today_follow_up -> safety.assert_safe_response"
+    )
+
+
+def _event_reuse_engine_path(age_minutes: int) -> str:
+    return (
+        "interaction.run_interaction -> event_session_cache.reuse "
+        f"(age={age_minutes}m) -> event_mode.format_event_mode -> safety.assert_safe_response"
+    )
+
+
+def _event_today_reuse_engine_path(age_minutes: int) -> str:
+    return (
+        "interaction.run_interaction -> today_session_cache.reuse "
+        f"(age={age_minutes}m) -> event_mode.build_event_from_today -> "
+        "event_mode.format_event_mode -> safety.assert_safe_response"
+    )
+
+
+def _event_stale_engine_path(age_minutes: int) -> str:
+    return (
+        "interaction.run_interaction -> event_session_cache.stale "
+        f"(age={age_minutes}m) -> event_mode.format_stale_event_session -> "
+        "safety.assert_safe_response"
     )
 
 

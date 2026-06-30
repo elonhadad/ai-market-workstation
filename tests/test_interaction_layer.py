@@ -17,6 +17,7 @@ from ai_market_workstation.interaction import (  # noqa: E402
     route_query,
     run_interaction,
 )
+from ai_market_workstation.event_mode import EventSessionCache  # noqa: E402
 from ai_market_workstation.models import (  # noqa: E402
     AnalysisMode,
     CostTier,
@@ -190,6 +191,24 @@ class InteractionRoutingTests(unittest.TestCase):
 
         self.assertEqual(plan.intent, InteractionIntent.ANALYSIS)
         self.assertEqual(plan.symbols, ("DRAM",))
+
+    def test_event_questions_route_to_event_mode(self) -> None:
+        cases = (
+            ("What happened to MNTS?", ("MNTS",)),
+            ("Why is DRAM moving?", ("DRAM",)),
+            ("MNTS dropped hard, what changed?", ("MNTS",)),
+            ("Did the setup break?", ("DRAM",)),
+            ("Did it revive?", ("DRAM",)),
+            ("Is this move serious?", ("DRAM",)),
+        )
+
+        for query, expected_symbols in cases:
+            with self.subTest(query=query):
+                plan = route_query(query, context_symbols=("DRAM",))
+                self.assertEqual(plan.intent, InteractionIntent.EVENT_MODE)
+                self.assertEqual(plan.symbols, expected_symbols)
+                self.assertEqual(plan.mode, AnalysisMode.DEEP)
+                self.assertIn("event_mode", plan.engine_paths[0])
 
     def test_biggest_risk_prompt_routes_to_portfolio_analysis(self) -> None:
         plan = route_query("What is my biggest risk right now?")
@@ -709,6 +728,114 @@ class InteractionExecutionTests(unittest.TestCase):
                 self.assertEqual(result.plan.intent, InteractionIntent.TODAY)
                 self.assertIn("Using Today state from 0 minutes ago.", result.output)
                 self.assertIn("today_session_cache.reuse", result.plan.engine_paths[0])
+
+    def test_event_question_reuses_warm_today_when_symbol_priority_exists(self) -> None:
+        now = datetime(2026, 6, 29, 14, 0, tzinfo=UTC)
+        today_cache = TodaySessionCache(clock=lambda: now)
+        event_cache = EventSessionCache(clock=lambda: now)
+        today_result = _today_result_for_interaction()
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "daily_state.sqlite"
+            with patch.object(
+                interaction_module,
+                "analyze_today",
+                return_value=today_result,
+            ):
+                run_interaction(
+                    "Today",
+                    providers="mock",
+                    daily_state_db_path=db_path,
+                    today_session_cache=today_cache,
+                    event_session_cache=event_cache,
+                )
+
+            with (
+                patch.object(interaction_module, "analyze_with_mocks") as analysis_patched,
+                patch.object(interaction_module, "build_mock_router") as router_patched,
+            ):
+                event = run_interaction(
+                    "What happened to DRAM?",
+                    providers="mock",
+                    daily_state_db_path=db_path,
+                    today_session_cache=today_cache,
+                    event_session_cache=event_cache,
+                )
+
+        analysis_patched.assert_not_called()
+        router_patched.assert_not_called()
+        self.assertEqual(event.plan.intent, InteractionIntent.EVENT_MODE)
+        self.assertIn("Using Today state from 0 minutes ago.", event.output)
+        self.assertIn("DRAM is in the cached Today priorities", event.output)
+        self.assertIsNotNone(event.event_result)
+
+    def test_event_question_uses_warm_event_cache(self) -> None:
+        now = datetime(2026, 6, 29, 14, 0, tzinfo=UTC)
+        event_cache = EventSessionCache(clock=lambda: now)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "daily_state.sqlite"
+            first = run_interaction(
+                "What happened to DRAM?",
+                providers="mock",
+                daily_state_db_path=db_path,
+                event_session_cache=event_cache,
+            )
+            with patch.object(interaction_module, "analyze_with_mocks") as patched:
+                second = run_interaction(
+                    "Why is DRAM moving?",
+                    providers="mock",
+                    daily_state_db_path=db_path,
+                    event_session_cache=event_cache,
+                )
+
+        patched.assert_not_called()
+        self.assertEqual(first.plan.intent, InteractionIntent.EVENT_MODE)
+        self.assertEqual(second.plan.intent, InteractionIntent.EVENT_MODE)
+        self.assertIn("Fresh Event Mode briefing generated.", first.output)
+        self.assertIn("Using Event Mode state from 0 minutes ago.", second.output)
+        self.assertIn("event_session_cache.reuse", second.plan.engine_paths[0])
+
+    def test_event_followup_without_symbol_uses_latest_warm_event(self) -> None:
+        now = datetime(2026, 6, 29, 14, 0, tzinfo=UTC)
+        event_cache = EventSessionCache(clock=lambda: now)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "daily_state.sqlite"
+            run_interaction(
+                "What happened to DRAM?",
+                providers="mock",
+                daily_state_db_path=db_path,
+                event_session_cache=event_cache,
+            )
+            with patch.object(interaction_module, "analyze_with_mocks") as patched:
+                follow_up = run_interaction(
+                    "Is this move serious?",
+                    providers="mock",
+                    daily_state_db_path=db_path,
+                    event_session_cache=event_cache,
+                )
+
+        patched.assert_not_called()
+        self.assertEqual(follow_up.plan.intent, InteractionIntent.EVENT_MODE)
+        self.assertIn("Using Event Mode state from 0 minutes ago.", follow_up.output)
+
+    def test_event_question_runs_fresh_existing_analysis_when_cache_insufficient(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            result = run_interaction(
+                "What happened to QBTS?",
+                providers="mock",
+                daily_state_db_path=Path(tmpdir) / "daily_state.sqlite",
+            )
+
+        self.assertEqual(result.plan.intent, InteractionIntent.EVENT_MODE)
+        self.assertEqual(result.analysis_results[0].symbol, "QBTS")
+        self.assertEqual(result.trade_intel_results[0].symbol, "QBTS")
+        self.assertIsNotNone(result.event_result)
+        self.assertIn("Fresh Event Mode briefing generated.", result.output)
+        self.assertIn("\n\nWhat happened:", result.output)
+        self.assertIn("\n\nSetup read:", result.output)
+        validate_advisory_text(result.output)
 
     def test_refresh_today_forces_fresh_run(self) -> None:
         now = datetime(2026, 6, 29, 14, 0, tzinfo=UTC)

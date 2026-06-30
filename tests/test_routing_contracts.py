@@ -41,6 +41,10 @@ class RoutingContractRegistryTests(unittest.TestCase):
                 RoutingOwner.TODAY,
                 RoutingDestination.TODAY,
             ),
+            QuestionCategory.EVENT_MODE: (
+                RoutingOwner.EVENT_MODE,
+                RoutingDestination.EVENT_MODE,
+            ),
             QuestionCategory.GENERAL_SYMBOL_ANALYSIS: (
                 RoutingOwner.SYMBOL_ANALYSIS,
                 RoutingDestination.SYMBOL_ANALYSIS,
@@ -178,6 +182,21 @@ class RoutingContractResolutionTests(unittest.TestCase):
                 "What should I know today?",
                 (),
                 QuestionCategory.TODAY,
+            ),
+            (
+                "What happened to MNTS?",
+                ("MNTS",),
+                QuestionCategory.EVENT_MODE,
+            ),
+            (
+                "Why is DRAM moving?",
+                ("DRAM",),
+                QuestionCategory.EVENT_MODE,
+            ),
+            (
+                "Did the setup break?",
+                ("DRAM",),
+                QuestionCategory.EVENT_MODE,
             ),
             (
                 "Analyze DRAM",
