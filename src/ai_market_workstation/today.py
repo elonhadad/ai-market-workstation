@@ -254,7 +254,9 @@ def format_today_follow_up(
     """Render a focused answer from cached Today state without recomputing it."""
 
     lowered = query.lower()
-    if symbol := _why_first_symbol(query):
+    if priority_rank := _priority_reference_rank(query):
+        sections = _priority_reference_sections(result, priority_rank)
+    elif symbol := _why_first_symbol(query):
         sections = _why_first_sections(result, symbol)
     elif "show confidence caps" in lowered:
         sections = _confidence_caps_sections(result)
@@ -582,6 +584,32 @@ def _why_first_sections(result: TodayResult, symbol: str) -> dict[str, str]:
     }
 
 
+def _priority_reference_sections(result: TodayResult, rank: int) -> dict[str, str]:
+    if rank < 1 or rank > len(result.top_priorities):
+        top = _symbol_list_from_priorities(result.top_priorities)
+        evidence = (
+            "Current top Today priorities: " + top + "."
+            if top
+            else "No current top Today priorities are available from cached state."
+        )
+        return {
+            "Answer": "There is no current Today priority matching that reference.",
+            "Evidence": evidence,
+            "Confidence": _today_text(result.confidence),
+            "Limitations": _formatted_limitations(result),
+        }
+
+    priority = result.top_priorities[rank - 1]
+    symbol = _priority_symbol(priority)
+    reason = _priority_reason(symbol, priority)
+    return {
+        "Answer": f"{symbol} is #{rank} because {reason}",
+        "Evidence": _today_text(priority),
+        "Confidence": _today_text(result.confidence),
+        "Limitations": _formatted_limitations(result),
+    }
+
+
 def _recheck_sections(result: TodayResult) -> dict[str, str]:
     return {
         "Answer": "Recheck the current top Today priorities first.",
@@ -765,7 +793,83 @@ def _formatted_limitations(result: TodayResult) -> str:
 
 def _why_first_symbol(query: str) -> str:
     match = re.search(r"\bwhy\s+([A-Za-z][A-Za-z0-9.]{0,5})\s+first\b", query, re.IGNORECASE)
-    return match.group(1).upper() if match else ""
+    if not match:
+        return ""
+    symbol = match.group(1).upper()
+    return "" if symbol in _POSITION_REFERENCE_WORDS else symbol
+
+
+_POSITION_REFERENCE_WORDS = {
+    "THE",
+    "FIRST",
+    "SECOND",
+    "THIRD",
+    "FOURTH",
+    "FIFTH",
+    "TOP",
+    "ONE",
+    "TWO",
+    "THREE",
+    "THAT",
+    "THIS",
+    "IT",
+}
+
+_PRIORITY_REFERENCE_RANKS = {
+    "top": 1,
+    "first": 1,
+    "one": 1,
+    "1": 1,
+    "#1": 1,
+    "second": 2,
+    "two": 2,
+    "2": 2,
+    "#2": 2,
+    "third": 3,
+    "three": 3,
+    "3": 3,
+    "#3": 3,
+    "fourth": 4,
+    "four": 4,
+    "4": 4,
+    "#4": 4,
+    "fifth": 5,
+    "five": 5,
+    "5": 5,
+    "#5": 5,
+}
+
+
+def _priority_reference_rank(query: str) -> int | None:
+    normalized = " ".join(query.lower().strip(" ?.!\t\n").split())
+    if normalized in {
+        "why the first symbol",
+        "why the first one",
+        "why the top one",
+        "why is it first",
+        "why should i look there first",
+        "why is that first",
+        "why this one",
+        "explain the first priority",
+        "tell me more about the first one",
+        "tell me more about the top one",
+    }:
+        return 1
+
+    for pattern in (
+        r"^why\s+the\s+(?P<rank>first|second|third|fourth|fifth|top)\s+(?:symbol|one|priority)$",
+        r"^why\s+the\s+(?P<rank>first|second|third|fourth|fifth|top)$",
+        r"^explain\s+(?:the\s+)?(?P<rank>first|second|third|fourth|fifth|top)\s+(?:symbol|one|priority)$",
+        r"^tell\s+me\s+more\s+about\s+(?:the\s+)?(?P<rank>first|second|third|fourth|fifth|top)\s+(?:symbol|one|priority)$",
+        r"^why\s+the\s+(?P<rank>one|two|three|four|five)$",
+        r"^explain\s+number\s+(?P<rank>one|two|three|four|five)$",
+        r"^tell\s+me\s+more\s+about\s+(?P<rank>#?[1-5])$",
+        r"^explain\s+(?P<rank>#?[1-5])$",
+    ):
+        match = re.match(pattern, normalized)
+        if match:
+            return _PRIORITY_REFERENCE_RANKS[match.group("rank")]
+    return None
 
 
 def _ranked_priority_for_symbol(

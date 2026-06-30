@@ -300,6 +300,77 @@ class TodayCockpitTests(unittest.TestCase):
         self.assertIn("Current top Today priorities: DRAM.", output)
         self.assertNotIn("\n\nTop priorities:", output)
 
+    def test_followup_natural_first_references_resolve_to_top_priority(self) -> None:
+        for question in (
+            "Why the first symbol?",
+            "Why the top one?",
+            "Why is it first?",
+            "Why should I look there first?",
+            "Why is that first?",
+            "Why this one?",
+            "Explain the first priority.",
+            "Tell me more about the first one.",
+        ):
+            with self.subTest(question=question):
+                output = format_today_follow_up(
+                    _today_result(),
+                    question,
+                    "Using Today state from 0 minutes ago.",
+                )
+
+                self.assertIn("DRAM is #1 because it is near confirmation", output)
+                self.assertIn("\n\nEvidence: DRAM", output)
+                self.assertIn("\n\nConfidence:", output)
+                self.assertIn("\n\nLimitations:", output)
+                self.assertIn("\n\nAdvisory:", output)
+                self.assertNotIn("THE is not currently", output)
+                self.assertNotIn("\n\nTop priorities:", output)
+
+    def test_followup_natural_second_and_third_references_resolve_by_rank(self) -> None:
+        result = _today_result(
+            top_priorities=(
+                "DRAM — Developing setup. Setup is developing but confirmation is incomplete. Confidence: 58% - Medium confidence.",
+                "MNTS — Data-limited. Current setup interpretation is data-limited. Confidence: 16% - Low confidence.",
+                "MRVL — Failed setup. Setup is classified as failed from existing setup evidence. Confidence: 35% - Low confidence.",
+            )
+        )
+
+        second_cases = ("Why the second one?", "Explain number two.")
+        third_cases = ("Why the third one?", "Tell me more about #3.")
+        for question in second_cases:
+            with self.subTest(question=question):
+                output = format_today_follow_up(
+                    result,
+                    question,
+                    "Using Today state from 0 minutes ago.",
+                )
+                self.assertIn("MNTS is #2 because it is data-limited", output)
+                self.assertIn("Evidence: MNTS", output)
+
+        for question in third_cases:
+            with self.subTest(question=question):
+                output = format_today_follow_up(
+                    result,
+                    question,
+                    "Using Today state from 0 minutes ago.",
+                )
+                self.assertIn("MRVL is #3 because it is failed setup", output)
+                self.assertIn("Evidence: MRVL", output)
+
+    def test_followup_unknown_ordinal_fails_closed_from_cache(self) -> None:
+        output = format_today_follow_up(
+            _today_result(),
+            "Why the fourth one?",
+            "Using Today state from 0 minutes ago.",
+        )
+
+        self.assertIn(
+            "There is no current Today priority matching that reference.",
+            output,
+        )
+        self.assertIn("Current top Today priorities: DRAM.", output)
+        self.assertIn("Research context, not an instruction to trade.", output)
+
     def test_followup_recheck_returns_compact_review_list(self) -> None:
         output = format_today_follow_up(
             _today_result(),

@@ -297,6 +297,18 @@ _TODAY_FOLLOW_UP_HINTS = (
     "show top priorities again",
     "explain the limitations",
     "show confidence caps",
+    "why the first symbol",
+    "why the top one",
+    "why is it first",
+    "why should i look there first",
+    "why is that first",
+    "why this one",
+    "explain the first priority",
+    "tell me more about the first one",
+    "why the second one",
+    "why the third one",
+    "explain number two",
+    "tell me more about #3",
 )
 _TODAY_FOLLOW_UP_EXCLUSIONS = (
     "yesterday",
@@ -843,7 +855,28 @@ def _is_today_follow_up_query(lowered_query: str) -> bool:
     normalized = lowered_query.strip(" ?.!")
     if normalized in _TODAY_FOLLOW_UP_HINTS:
         return True
-    return normalized.startswith("why ") and " first" in normalized
+    return (
+        (normalized.startswith("why ") and " first" in normalized)
+        or _looks_like_today_priority_reference_follow_up(normalized)
+    )
+
+
+def _looks_like_today_priority_reference_follow_up(normalized_query: str) -> bool:
+    return any(
+        re.match(pattern, normalized_query)
+        for pattern in (
+            r"^why\s+the\s+(?:first|second|third|fourth|fifth|top)(?:\s+(?:symbol|one|priority))?$",
+            r"^why\s+the\s+(?:one|two|three|four|five)$",
+            r"^why\s+is\s+(?:it|that)\s+first$",
+            r"^why\s+should\s+i\s+look\s+there\s+first$",
+            r"^why\s+this\s+one$",
+            r"^explain\s+(?:the\s+)?(?:first|second|third|fourth|fifth|top)\s+(?:symbol|one|priority)$",
+            r"^explain\s+number\s+(?:one|two|three|four|five)$",
+            r"^explain\s+#?[1-5]$",
+            r"^tell\s+me\s+more\s+about\s+(?:the\s+)?(?:first|second|third|fourth|fifth|top)\s+(?:symbol|one|priority)$",
+            r"^tell\s+me\s+more\s+about\s+#?[1-5]$",
+        )
+    )
 
 
 def _today_reuse_plan(query: str, age_minutes: int) -> InteractionPlan:

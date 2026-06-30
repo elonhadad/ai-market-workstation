@@ -636,6 +636,80 @@ class InteractionExecutionTests(unittest.TestCase):
         self.assertIn("\n\nConfidence:", follow_up.output)
         self.assertNotIn("\n\nTop priorities:", follow_up.output)
 
+    def test_natural_today_priority_followups_reuse_warm_cache(self) -> None:
+        now = datetime(2026, 6, 29, 14, 0, tzinfo=UTC)
+        cache = TodaySessionCache(clock=lambda: now)
+        today_result = TodayResult(
+            top_summary=("Today has review priorities.", "Look first: DRAM — Developing setup."),
+            top_priorities=(
+                "DRAM — Developing setup. Setup is developing but confirmation is incomplete. Confidence: 58% - Medium confidence.",
+                "MNTS — Data-limited. Current setup interpretation is data-limited. Confidence: 16% - Low confidence.",
+                "MRVL — Failed setup. Setup is classified as failed from existing setup evidence. Confidence: 35% - Low confidence.",
+            ),
+            changed_since_last_review=("No material change detected since the last comparable review.",),
+            confidence="Current read: 35% - Low confidence.",
+            limitations=("Fallback candles affect the current setup read.",),
+            advisory="Research context, not an instruction to trade.",
+        )
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "daily_state.sqlite"
+            with patch.object(
+                interaction_module,
+                "analyze_today",
+                return_value=today_result,
+            ):
+                run_interaction(
+                    "Today",
+                    providers="mock",
+                    daily_state_db_path=db_path,
+                    today_session_cache=cache,
+                )
+
+            with (
+                patch.object(interaction_module, "analyze_today") as analyze_patched,
+                patch.object(interaction_module, "build_mock_router") as router_patched,
+            ):
+                first = run_interaction(
+                    "Why the first symbol?",
+                    providers="mock",
+                    daily_state_db_path=db_path,
+                    today_session_cache=cache,
+                )
+                second = run_interaction(
+                    "Explain number two.",
+                    providers="mock",
+                    daily_state_db_path=db_path,
+                    today_session_cache=cache,
+                )
+                third = run_interaction(
+                    "Tell me more about #3.",
+                    providers="mock",
+                    daily_state_db_path=db_path,
+                    today_session_cache=cache,
+                )
+                missing = run_interaction(
+                    "Why the fourth one?",
+                    providers="mock",
+                    daily_state_db_path=db_path,
+                    today_session_cache=cache,
+                )
+
+        analyze_patched.assert_not_called()
+        router_patched.assert_not_called()
+        self.assertIn("DRAM is #1 because", first.output)
+        self.assertIn("MNTS is #2 because", second.output)
+        self.assertIn("MRVL is #3 because", third.output)
+        self.assertIn(
+            "There is no current Today priority matching that reference.",
+            missing.output,
+        )
+        for result in (first, second, third, missing):
+            with self.subTest(query=result.plan.query):
+                self.assertEqual(result.plan.intent, InteractionIntent.TODAY)
+                self.assertIn("Using Today state from 0 minutes ago.", result.output)
+                self.assertIn("today_session_cache.reuse", result.plan.engine_paths[0])
+
     def test_refresh_today_forces_fresh_run(self) -> None:
         now = datetime(2026, 6, 29, 14, 0, tzinfo=UTC)
         cache = TodaySessionCache(clock=lambda: now)
