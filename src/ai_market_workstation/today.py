@@ -13,7 +13,7 @@ from datetime import UTC, datetime, time, timedelta
 from typing import Callable
 
 from ai_market_workstation.confidence import confidence_band
-from ai_market_workstation.daily_attention import AttentionLane
+from ai_market_workstation.daily_attention import AttentionLane, PortfolioHistoryReader
 from ai_market_workstation.daily_state import (
     DAILY_STATE_TRANSITION_PRIORITY,
     DailyStateRepository,
@@ -189,6 +189,8 @@ def analyze_today(
     router,
     *,
     repository: DailyStateRepository | None = None,
+    portfolio_history_store: PortfolioHistoryReader | None = None,
+    symbols_config_path: str = "config/symbols.yaml",
     persist_current: bool = False,
 ) -> TodayResult:
     """Build the Today Cockpit MVP from the existing Daily State loop."""
@@ -197,6 +199,8 @@ def analyze_today(
         question,
         router,
         repository=repository,
+        portfolio_history_store=portfolio_history_store,
+        symbols_config_path=symbols_config_path,
         baseline="previous",
         persist_current=persist_current,
     )

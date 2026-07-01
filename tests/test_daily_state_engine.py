@@ -217,7 +217,12 @@ class DailyStateEngineTests(unittest.TestCase):
             )
 
         self.assertTrue(result.available)
-        analyze.assert_called_once_with("What changed?", router)
+        analyze.assert_called_once_with(
+            "What changed?",
+            router,
+            symbols_config_path="config/symbols.yaml",
+            portfolio_history_store=None,
+        )
 
     def test_no_routing_or_formatter_imports(self) -> None:
         tree = ast.parse(inspect.getsource(daily_state))
@@ -332,7 +337,12 @@ def _run_engine(
             baseline=baseline,  # type: ignore[arg-type]
             persist_current=persist_current,
         )
-    analyze.assert_called_once_with("What changed?", router)
+    analyze.assert_called_once_with(
+        "What changed?",
+        router,
+        symbols_config_path="config/symbols.yaml",
+        portfolio_history_store=None,
+    )
     return result
 
 

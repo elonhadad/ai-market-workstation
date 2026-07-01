@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import Enum
 from pathlib import Path
+from typing import Protocol
 
 from ai_market_workstation.analysis import analyze_with_router
 from ai_market_workstation.market_session import (
@@ -22,6 +23,7 @@ from ai_market_workstation.models import (
     PortfolioAnalysisRequest,
     PortfolioAnalysisResult,
     PortfolioQuestionKind,
+    PortfolioSnapshot,
 )
 from ai_market_workstation.portfolio import analyze_portfolio_with_router
 from ai_market_workstation.safety import (
@@ -134,6 +136,19 @@ class DailyAttentionResult:
 
 class DailyAttentionScopeError(ValueError):
     """Raised when the explicitly bounded local scope cannot be resolved safely."""
+
+
+class PortfolioHistoryReader(Protocol):
+    def get_latest_snapshot(self, portfolio_scope_id: str | None = None) -> PortfolioSnapshot | None:
+        ...
+
+
+@dataclass(frozen=True)
+class _StalePortfolioContext:
+    holdings: tuple[str, ...]
+    captured_at: str
+    snapshot_id: int | None
+    limitations: tuple[str, ...]
 
 
 @contextmanager
@@ -258,6 +273,7 @@ def analyze_daily_attention(
     router,
     *,
     symbols_config_path: str | Path = "config/symbols.yaml",
+    portfolio_history_store: PortfolioHistoryReader | None = None,
     degraded: bool = False,
     now: datetime | None = None,
 ) -> DailyAttentionResult:
@@ -269,6 +285,7 @@ def analyze_daily_attention(
                 question,
                 router,
                 symbols_config_path=symbols_config_path,
+                portfolio_history_store=portfolio_history_store,
                 degraded=degraded,
                 now=now,
             )
@@ -279,6 +296,7 @@ def _analyze_daily_attention(
     router,
     *,
     symbols_config_path: str | Path = "config/symbols.yaml",
+    portfolio_history_store: PortfolioHistoryReader | None = None,
     degraded: bool = False,
     now: datetime | None = None,
 ) -> DailyAttentionResult:
@@ -304,12 +322,17 @@ def _analyze_daily_attention(
         now=now,
     )
     if not portfolio_result.positions_available:
-        return _unavailable_result(
+        return _analyze_with_degraded_portfolio_scope(
             clean_question,
-            "Current portfolio holdings are unavailable, so the required "
-            "portfolio-first Daily Attention scope cannot be resolved.",
+            router,
             portfolio_result=portfolio_result,
-            limitations=portfolio_result.limitations,
+            enabled_watchlists=enabled_watchlists,
+            portfolio_history_store=portfolio_history_store,
+            degraded=degraded,
+            captured_at_utc=captured_at_utc,
+            captured_at_israel=captured_at_israel,
+            market_date_et=market_date_et,
+            market_session=market_session,
             now=now,
         )
 
@@ -390,6 +413,109 @@ def _analyze_daily_attention(
     )
 
 
+def _analyze_with_degraded_portfolio_scope(
+    question: str,
+    router,
+    *,
+    portfolio_result: PortfolioAnalysisResult,
+    enabled_watchlists: tuple[LocalWatchlist, ...],
+    portfolio_history_store: PortfolioHistoryReader | None,
+    degraded: bool,
+    captured_at_utc: str,
+    captured_at_israel: str,
+    market_date_et: str,
+    market_session: str,
+    now: datetime | None,
+) -> DailyAttentionResult:
+    stale_context, history_limitations = _load_last_known_holdings(
+        portfolio_history_store
+    )
+    holdings = stale_context.holdings if stale_context is not None else ()
+    try:
+        scope = resolve_daily_attention_scope(
+            holdings,
+            enabled_watchlists,
+        )
+    except DailyAttentionScopeError as exc:
+        return _unavailable_result(
+            question,
+            str(exc),
+            portfolio_result=portfolio_result,
+            limitations=portfolio_result.limitations
+            + history_limitations
+            + (stale_context.limitations if stale_context else ()),
+            now=now,
+        )
+
+    limitations = _degraded_portfolio_limitations(
+        stale_context,
+        has_watchlists=bool(enabled_watchlists),
+    )
+    limitations = _dedupe(
+        portfolio_result.limitations
+        + history_limitations
+        + limitations
+    )
+    if not scope.symbols:
+        return _unavailable_result(
+            question,
+            "Live portfolio holdings are unavailable; no previous holdings "
+            "snapshot exists; no explicitly enabled Daily Attention watchlist "
+            "symbols are available.",
+            portfolio_result=portfolio_result,
+            limitations=limitations,
+            now=now,
+        )
+
+    analyses: dict[str, AnalysisResult] = {}
+    for scoped_symbol in scope.symbols:
+        analyses[scoped_symbol.symbol] = analyze_with_router(
+            AnalysisRequest(
+                symbol=scoped_symbol.symbol,
+                mode=AnalysisMode.DEEP,
+                degraded=degraded,
+            ),
+            router,
+        )
+
+    trade_intel = {
+        symbol: analyze_trade_intel_from_analysis(analysis, question)
+        for symbol, analysis in analyses.items()
+    }
+    items = _build_attention_items(
+        scope,
+        portfolio_result,
+        analyses,
+        trade_intel,
+        stale_portfolio_context=stale_context,
+        now=now,
+    )
+    symbol_states = _build_symbol_states(
+        scope,
+        analyses,
+        trade_intel,
+        items,
+        stale_portfolio_context=stale_context,
+        captured_at_utc=captured_at_utc,
+        captured_at_israel=captured_at_israel,
+        market_date_et=market_date_et,
+        market_session=market_session,
+    )
+    return DailyAttentionResult(
+        question=question,
+        available=True,
+        scope=scope,
+        items=items,
+        portfolio_result=portfolio_result,
+        limitations=_dedupe(limitations + _scope_coverage_limitations(scope, analyses)),
+        symbol_states=symbol_states,
+        captured_at_utc=captured_at_utc,
+        captured_at_israel=captured_at_israel,
+        market_date_et=market_date_et,
+        market_session=market_session,
+    )
+
+
 def format_daily_attention(result: DailyAttentionResult) -> str:
     """Render one compact current-state report from existing engine outputs."""
 
@@ -429,6 +555,7 @@ def _build_attention_items(
     analyses: dict[str, AnalysisResult],
     trade_intel: dict[str, TradeIntelResult],
     *,
+    stale_portfolio_context: _StalePortfolioContext | None = None,
     now: datetime | None,
 ) -> tuple[DailyAttentionItem, ...]:
     items: list[DailyAttentionItem] = []
@@ -452,13 +579,18 @@ def _build_attention_items(
                     confidence="Confidence unavailable.",
                     limitations=(
                         "Daily Attention could not assemble an existing analysis and MV-TIC result.",
-                    ),
+                    )
+                    + _stale_symbol_limitations(scoped_symbol, stale_portfolio_context),
                 )
             )
             continue
 
         session_limitations = _current_session_limitations(analysis, now=now)
-        limitations = _dedupe(trade.limitations + session_limitations)
+        stale_limitations = _stale_symbol_limitations(
+            scoped_symbol,
+            stale_portfolio_context,
+        )
+        limitations = _dedupe(trade.limitations + session_limitations + stale_limitations)
         confidence = _confidence_summary(trade)
         if (
             trade.setup.status is SetupStatus.UNAVAILABLE
@@ -542,6 +674,7 @@ def _build_symbol_states(
     trade_intel: dict[str, TradeIntelResult],
     items: tuple[DailyAttentionItem, ...],
     *,
+    stale_portfolio_context: _StalePortfolioContext | None = None,
     captured_at_utc: str,
     captured_at_israel: str,
     market_date_et: str,
@@ -579,7 +712,13 @@ def _build_symbol_states(
                             "Daily Attention could not assemble structured MV-TIC state for this symbol.",
                         )
                     ),
-                    provider_provenance=_provider_provenance(analysis),
+                    provider_provenance=_dedupe(
+                        _provider_provenance(analysis)
+                        + _stale_symbol_provenance(
+                            scoped_symbol,
+                            stale_portfolio_context,
+                        )
+                    ),
                     captured_at_utc=captured_at_utc,
                     captured_at_israel=captured_at_israel,
                     market_date_et=market_date_et,
@@ -597,7 +736,11 @@ def _build_symbol_states(
                 setup_status=trade.setup.status,
                 confidence_score=trade.confidence.final_score,
                 confidence_band=trade.confidence.band,
-                confidence_caps=_confidence_caps_for_state(trade),
+                confidence_caps=_confidence_caps_for_symbol_state(
+                    trade,
+                    scoped_symbol,
+                    stale_portfolio_context,
+                ),
                 support_anchor_price=_anchor_price(trade.support_anchor),
                 support_anchor_quality=_anchor_quality(trade.support_anchor),
                 resistance_anchor_price=_anchor_price(trade.resistance_anchor),
@@ -607,7 +750,13 @@ def _build_symbol_states(
                 catalyst_kind=trade.catalyst.kind,
                 session_state=trade.session_context.current_session or "unavailable",
                 limitations=_dedupe(symbol_limitations + trade.limitations),
-                provider_provenance=_provider_provenance(analysis),
+                provider_provenance=_dedupe(
+                    _provider_provenance(analysis)
+                    + _stale_symbol_provenance(
+                        scoped_symbol,
+                        stale_portfolio_context,
+                    )
+                ),
                 captured_at_utc=captured_at_utc,
                 captured_at_israel=captured_at_israel,
                 market_date_et=market_date_et,
@@ -659,6 +808,106 @@ def _confidence_caps_for_state(trade: TradeIntelResult) -> tuple[str, ...]:
         for cap in trade.confidence.caps_applied
     )
     return _dedupe(analysis_caps + trade_caps)
+
+
+def _confidence_caps_for_symbol_state(
+    trade: TradeIntelResult,
+    scoped_symbol: DailyAttentionScopeSymbol,
+    stale_portfolio_context: _StalePortfolioContext | None,
+) -> tuple[str, ...]:
+    caps = _confidence_caps_for_state(trade)
+    if stale_portfolio_context is not None and scoped_symbol.held:
+        caps = _dedupe(caps + ("portfolio_context_stale",))
+    return caps
+
+
+def _load_last_known_holdings(
+    portfolio_history_store: PortfolioHistoryReader | None,
+) -> tuple[_StalePortfolioContext | None, tuple[str, ...]]:
+    if portfolio_history_store is None:
+        return None, ("No previous holdings snapshot exists.",)
+    try:
+        snapshot = portfolio_history_store.get_latest_snapshot()
+    except Exception as exc:  # pragma: no cover - storage implementations vary.
+        return None, (f"Previous holdings snapshot lookup failed: {exc}",)
+
+    if snapshot is None or not snapshot.positions:
+        return None, ("No previous holdings snapshot exists.",)
+
+    holdings = tuple(
+        dict.fromkeys(
+            position.canonical_symbol.strip().upper()
+            for position in snapshot.positions
+            if position.canonical_symbol and position.canonical_symbol.strip()
+        )
+    )
+    if not holdings:
+        return None, ("No previous holdings snapshot exists.",)
+
+    captured_at = snapshot.captured_at_israel or snapshot.captured_at_utc
+    limitations = (
+        "Live portfolio verification is unavailable.",
+        f"Using last known holdings from {captured_at}.",
+        "Position context may be stale.",
+        "Portfolio context is based on a previously captured holdings snapshot.",
+    )
+    return (
+        _StalePortfolioContext(
+            holdings=holdings,
+            captured_at=captured_at,
+            snapshot_id=snapshot.snapshot_id,
+            limitations=limitations,
+        ),
+        (),
+    )
+
+
+def _degraded_portfolio_limitations(
+    stale_context: _StalePortfolioContext | None,
+    *,
+    has_watchlists: bool,
+) -> tuple[str, ...]:
+    if stale_context is not None:
+        return stale_context.limitations
+    limitations = [
+        "Live portfolio verification is unavailable.",
+        "No previous holdings snapshot exists.",
+        "Today cannot prioritize current holdings.",
+    ]
+    if has_watchlists:
+        limitations.append(
+            "Today is limited to explicitly enabled watchlist symbols."
+        )
+    return tuple(limitations)
+
+
+def _stale_symbol_limitations(
+    scoped_symbol: DailyAttentionScopeSymbol,
+    stale_context: _StalePortfolioContext | None,
+) -> tuple[str, ...]:
+    if stale_context is None or not scoped_symbol.held:
+        return ()
+    return (
+        "Portfolio context is based on a previously captured holdings snapshot.",
+        f"{scoped_symbol.symbol}: included from last known holdings captured at {stale_context.captured_at}.",
+        "Live portfolio verification is unavailable; position context may be stale.",
+    )
+
+
+def _stale_symbol_provenance(
+    scoped_symbol: DailyAttentionScopeSymbol,
+    stale_context: _StalePortfolioContext | None,
+) -> tuple[str, ...]:
+    if stale_context is None or not scoped_symbol.held:
+        return ()
+    snapshot = (
+        "unknown"
+        if stale_context.snapshot_id is None
+        else str(stale_context.snapshot_id)
+    )
+    return (
+        f"portfolio_history:last_known_holdings:{stale_context.captured_at}:snapshot={snapshot}",
+    )
 
 
 def _anchor_price(anchor: LevelAnchor | None) -> float | None:

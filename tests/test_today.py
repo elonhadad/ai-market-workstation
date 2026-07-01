@@ -54,6 +54,8 @@ class TodayCockpitTests(unittest.TestCase):
             "Today",
             router,
             repository=repository,
+            portfolio_history_store=None,
+            symbols_config_path="config/symbols.yaml",
             baseline="previous",
             persist_current=True,
         )
@@ -204,6 +206,24 @@ class TodayCockpitTests(unittest.TestCase):
         self.assertIn("No prior Today previous baseline snapshot is available.", output)
         self.assertIn("current attention scan analysis used fallback candles.", output)
         self.assertIn("Research context, not an instruction to trade.", output)
+
+    def test_stale_portfolio_context_cap_is_visible(self) -> None:
+        result = analyze_today_from_state(
+            _state_result(
+                confidence_caps=("portfolio_context_stale",),
+                limitations=(
+                    "Portfolio context is based on a previously captured holdings snapshot.",
+                ),
+            )
+        )
+
+        output = format_today(result)
+
+        self.assertIn("portfolio context stale", output)
+        self.assertIn(
+            "Portfolio context is based on a previously captured holdings snapshot.",
+            output,
+        )
 
     def test_formatter_is_deterministic(self) -> None:
         result = analyze_today_from_state(_state_result())

@@ -36,10 +36,15 @@ from ai_market_workstation.models import (
     PortfolioPositionAssessment,
     PortfolioQuestionKind,
     PortfolioRankingItem,
+    PortfolioScope,
+    PortfolioSnapshot,
+    PortfolioSnapshotPosition,
+    PortfolioSnapshotVersionMetadata,
     Position,
     ProviderCapability,
     ProviderResult,
     Quote,
+    SnapshotKind,
 )
 from ai_market_workstation.router import DataRouter, RouterMetrics
 from tests.fixtures.trade_intel_fixtures import (
@@ -147,6 +152,64 @@ def _portfolio_result(
         changed_latest_session="No stored prior portfolio snapshot is available.",
         limitations=limitations,
         sections={},
+    )
+
+
+def _portfolio_snapshot(symbols: tuple[str, ...]) -> PortfolioSnapshot:
+    return PortfolioSnapshot(
+        snapshot_id=42,
+        scope=PortfolioScope(
+            portfolio_scope_id="default",
+            account_alias_hash=None,
+            label="Fixture portfolio",
+        ),
+        snapshot_kind=SnapshotKind.CAPTURE,
+        review_note=None,
+        captured_at_utc="2026-06-22T18:00:00Z",
+        captured_at_israel="2026-06-22T21:00:00+03:00",
+        market_date_et="2026-06-22",
+        market_session="after_hours",
+        source="fixture",
+        positions_provider="fixture_portfolio",
+        positions_freshness=Freshness.RECENT_CACHE,
+        positions_timestamp="2026-06-22T18:00:00Z",
+        position_count=len(symbols),
+        total_market_value=None,
+        total_broker_reported_pnl=None,
+        total_estimated_pnl=None,
+        portfolio_confidence=60,
+        confidence_band="Medium confidence",
+        version=PortfolioSnapshotVersionMetadata(
+            snapshot_schema_version=1,
+            engine_version="test",
+            confidence_model_version="test",
+            pi_version="test",
+        ),
+        positions=tuple(
+            PortfolioSnapshotPosition(
+                canonical_symbol=symbol,
+                provider_symbol=symbol,
+                instrument_id=None,
+                currency="USD",
+                security_type="STK",
+                quantity=10,
+                market_value=None,
+                broker_pnl=None,
+                broker_pnl_pct=None,
+                pnl_source="unavailable",
+                support_distance_pct=None,
+                support=None,
+                latest_price=None,
+                technical_score=None,
+                technical_trend=None,
+                attention_score=None,
+                data_quality_score=None,
+                confidence_score=50,
+                confidence_band="Medium confidence",
+                freshness=Freshness.RECENT_CACHE,
+            )
+            for symbol in symbols
+        ),
     )
 
 
@@ -347,6 +410,16 @@ def _policy_router(
         metrics=RouterMetrics(enabled=True),
     )
     return router, quote, news, primary, fallback
+
+
+class _HistoryReader:
+    def __init__(self, snapshot: PortfolioSnapshot | None) -> None:
+        self.snapshot = snapshot
+        self.calls = 0
+
+    def get_latest_snapshot(self, portfolio_scope_id: str | None = None) -> PortfolioSnapshot | None:
+        self.calls += 1
+        return self.snapshot
 
 
 class DailyAttentionCandlePolicyTests(unittest.TestCase):
@@ -604,7 +677,111 @@ class DailyAttentionOrchestrationTests(unittest.TestCase):
         self.assertIsNone(result.scope)
         self.assertEqual(result.items, ())
         analyze_symbol.assert_not_called()
-        self.assertIn("portfolio-first", result.limitations[0])
+        self.assertIn("Live portfolio holdings are unavailable", result.limitations[0])
+        self.assertIn("No previous holdings snapshot exists.", result.limitations)
+
+    def test_broker_unavailable_uses_last_known_holdings_snapshot(self) -> None:
+        portfolio = _portfolio_result(
+            (),
+            available=False,
+            limitations=("IBKR unavailable on 127.0.0.1:4001",),
+        )
+        history = _HistoryReader(_portfolio_snapshot(("DRAM", "MNTS")))
+        dram = _analysis("DRAM")
+        mnts = _analysis("MNTS")
+
+        with (
+            patch(
+                "ai_market_workstation.daily_attention.analyze_portfolio_with_router",
+                return_value=portfolio,
+            ),
+            patch(
+                "ai_market_workstation.daily_attention.analyze_with_router",
+                side_effect=(dram, mnts),
+            ) as analyze_symbol,
+        ):
+            result = analyze_daily_attention(
+                "What deserves my attention today?",
+                object(),
+                portfolio_history_store=history,
+                now=datetime.fromisoformat("2026-06-23T14:00:00-04:00"),
+            )
+
+        self.assertTrue(result.available)
+        self.assertEqual(history.calls, 1)
+        self.assertEqual(analyze_symbol.call_count, 2)
+        self.assertEqual(
+            tuple(symbol.symbol for symbol in result.scope.symbols),
+            ("DRAM", "MNTS"),
+        )
+        self.assertEqual(result.scope.symbols[0].sources, ("portfolio",))
+        self.assertIn("Live portfolio verification is unavailable.", result.limitations)
+        self.assertIn(
+            "Using last known holdings from 2026-06-22T21:00:00+03:00.",
+            result.limitations,
+        )
+        self.assertIn(
+            "Portfolio context is based on a previously captured holdings snapshot.",
+            result.limitations,
+        )
+        self.assertTrue(
+            all(
+                "portfolio_context_stale" in state.confidence_caps
+                for state in result.symbol_states
+            )
+        )
+        self.assertTrue(
+            all(
+                any(
+                    provenance.startswith("portfolio_history:last_known_holdings:")
+                    for provenance in state.provider_provenance
+                )
+                for state in result.symbol_states
+            )
+        )
+        output = format_daily_attention(result)
+        self.assertIn("Using last known holdings from 2026-06-22T21:00:00+03:00.", output)
+        self.assertIn("Position context may be stale.", output)
+
+    def test_broker_unavailable_without_snapshot_analyzes_enabled_watchlists(self) -> None:
+        portfolio = _portfolio_result(
+            (),
+            available=False,
+            limitations=("IBKR unavailable on 127.0.0.1:4001",),
+        )
+        watch = replace(_analysis("RGTI"), is_held=False)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = Path(tmpdir) / "symbols.yaml"
+            _write_config(path, symbols=("RGTI",))
+            with (
+                patch(
+                    "ai_market_workstation.daily_attention.analyze_portfolio_with_router",
+                    return_value=portfolio,
+                ),
+                patch(
+                    "ai_market_workstation.daily_attention.analyze_with_router",
+                    return_value=watch,
+                ) as analyze_symbol,
+            ):
+                result = analyze_daily_attention(
+                    "What deserves my attention today?",
+                    object(),
+                    symbols_config_path=path,
+                    portfolio_history_store=_HistoryReader(None),
+                    now=datetime.fromisoformat("2026-06-23T14:00:00-04:00"),
+                )
+
+        self.assertTrue(result.available)
+        analyze_symbol.assert_called_once()
+        self.assertEqual(
+            tuple(symbol.symbol for symbol in result.scope.symbols),
+            ("RGTI",),
+        )
+        self.assertEqual(result.scope.symbols[0].sources, ("watchlist:focus",))
+        self.assertIn("Live portfolio verification is unavailable.", result.limitations)
+        self.assertIn("No previous holdings snapshot exists.", result.limitations)
+        self.assertIn("Today cannot prioritize current holdings.", result.limitations)
 
     def test_missing_held_analysis_fails_closed_without_reanalysis(self) -> None:
         held = _analysis("DRAM")

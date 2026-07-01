@@ -16,6 +16,7 @@ from ai_market_workstation.daily_attention import (
     DailyAttentionResult,
     DailyAttentionScopeSymbol,
     DailyAttentionSymbolState,
+    PortfolioHistoryReader,
     analyze_daily_attention,
 )
 from ai_market_workstation.safety import (
@@ -158,6 +159,8 @@ def analyze_daily_state(
     router,
     *,
     repository: DailyStateRepository | None = None,
+    portfolio_history_store: PortfolioHistoryReader | None = None,
+    symbols_config_path: str = "config/symbols.yaml",
     baseline: DailyStateBaseline = "previous",
     persist_current: bool = False,
 ) -> DailyStateResult:
@@ -169,7 +172,12 @@ def analyze_daily_state(
     """
 
     clean_question = _clean_text(question)
-    attention_result = analyze_daily_attention(clean_question, router)
+    attention_result = analyze_daily_attention(
+        clean_question,
+        router,
+        symbols_config_path=symbols_config_path,
+        portfolio_history_store=portfolio_history_store,
+    )
     current_snapshot = build_daily_state_snapshot_from_attention(
         attention_result,
         question=clean_question,

@@ -65,6 +65,7 @@ from ai_market_workstation.routing_contracts import (
 from ai_market_workstation.safety import assert_safe_response
 from ai_market_workstation.storage.portfolio_history import (
     DEFAULT_PORTFOLIO_HISTORY_DB,
+    PortfolioHistoryStore,
 )
 from ai_market_workstation.storage.daily_state import (
     DEFAULT_DAILY_STATE_DB,
@@ -538,6 +539,7 @@ def run_interaction(
         providers=providers,
         config_path=config_path,
         degraded=degraded,
+        history_db_path=history_db_path,
         daily_state_db_path=daily_state_db_path,
         symbols_config_path=symbols_config_path,
     )
@@ -612,7 +614,9 @@ def run_interaction(
             providers=providers,
             config_path=config_path,
             degraded=degraded,
+            history_db_path=history_db_path,
             daily_state_db_path=daily_state_db_path,
+            symbols_config_path=symbols_config_path,
             today_session_cache=today_cache,
             today_cache_key=today_cache_key,
         )
@@ -793,7 +797,9 @@ def _run_today_interaction(
     providers: str,
     config_path: str,
     degraded: bool,
+    history_db_path: str | Path,
     daily_state_db_path: str | Path,
+    symbols_config_path: str | Path,
     today_session_cache: TodaySessionCache,
     today_cache_key: tuple[str, ...],
 ) -> InteractionResult:
@@ -822,6 +828,8 @@ def _run_today_interaction(
         plan.query,
         router,
         repository=repository,
+        portfolio_history_store=_portfolio_history_store_if_available(history_db_path),
+        symbols_config_path=str(symbols_config_path),
         persist_current=True,
     )
     today_session_cache.store(today_cache_key, today_result)
@@ -994,6 +1002,7 @@ def _today_cache_key(
     providers: str,
     config_path: str,
     degraded: bool,
+    history_db_path: str | Path,
     daily_state_db_path: str | Path,
     symbols_config_path: str | Path,
 ) -> tuple[str, ...]:
@@ -1002,9 +1011,19 @@ def _today_cache_key(
         providers,
         str(degraded),
         str(Path(config_path).expanduser().resolve()),
+        str(Path(history_db_path).expanduser().resolve()),
         str(Path(daily_state_db_path).expanduser().resolve()),
         str(Path(symbols_config_path).expanduser().resolve()),
     )
+
+
+def _portfolio_history_store_if_available(
+    history_db_path: str | Path,
+) -> PortfolioHistoryStore | None:
+    path = Path(history_db_path).expanduser()
+    if not path.exists():
+        return None
+    return PortfolioHistoryStore(path)
 
 
 def _event_cache_key(today_cache_key: tuple[str, ...], symbol: str) -> tuple[str, ...]:
