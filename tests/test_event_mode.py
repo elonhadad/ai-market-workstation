@@ -12,6 +12,7 @@ from ai_market_workstation.event_mode import (
     analyze_event_from_analysis,
     build_event_from_today,
     format_event_mode,
+    format_event_mode_follow_up,
     format_event_mode_with_disclosure,
     format_stale_event_session,
     unavailable_event_result,
@@ -79,6 +80,98 @@ class EventModeTests(unittest.TestCase):
         self.assertIn("DRAM is in the cached Today priorities", output)
         self.assertIn("warm Today briefing", output)
         self.assertIn("Research context, not an instruction to trade.", output)
+
+    def test_why_moving_follow_up_uses_focused_cached_answer(self) -> None:
+        result = _cached_event_result()
+
+        output = format_event_mode_follow_up(
+            result,
+            "Why is DRAM moving?",
+            "Using Event Mode state from 0 minutes ago.",
+        )
+
+        self.assertIn("Answer: Using Event Mode state from 0 minutes ago.", output)
+        self.assertIn("DRAM has catalyst evidence plus session/setup context", output)
+        self.assertIn("Evidence:", output)
+        self.assertIn("Session context flags an abnormal move.", output)
+        self.assertIn("Company-specific catalyst evidence is present.", output)
+        self.assertNotIn("What happened:", output)
+        self.assertNotIn("MV-TIC", output)
+        self.assertIn("Research context, not an instruction to trade.", output)
+
+    def test_why_moving_follow_up_does_not_invent_reason(self) -> None:
+        result = _cached_event_result(
+            what_happened=("No reliable company-specific catalyst explanation is available.",),
+            setup_read=("Setup context is unavailable.",),
+            why_it_matters=("Data quality limits how strongly the event can be interpreted.",),
+        )
+
+        output = format_event_mode_follow_up(
+            result,
+            "Why is DRAM moving?",
+            "Using Event Mode state from 0 minutes ago.",
+        )
+
+        self.assertIn("No supported explanation is currently available for DRAM's move.", output)
+        self.assertNotIn("Company-specific catalyst evidence is present.", output)
+
+    def test_serious_follow_up_has_direct_judgment(self) -> None:
+        result = _cached_event_result()
+
+        output = format_event_mode_follow_up(
+            result,
+            "Is this move serious?",
+            "Using Event Mode state from 0 minutes ago.",
+        )
+
+        self.assertIn("The move appears notable, but there is not enough evidence to judge it confidently.", output)
+        self.assertIn("Premarket move: -5.4%.", output)
+        self.assertNotIn("What happened:", output)
+
+    def test_setup_break_follow_up_has_direct_answer(self) -> None:
+        result = _cached_event_result(
+            setup_read=(
+                "Setup: breakdown; status pending confirmation; direction bearish.",
+                "No setup failure is confirmed by the current setup read.",
+            )
+        )
+
+        output = format_event_mode_follow_up(
+            result,
+            "Did the setup break?",
+            "Using Event Mode state from 0 minutes ago.",
+        )
+
+        self.assertIn("No confirmed setup break is detected.", output)
+        self.assertIn("No setup failure is confirmed by the current setup read.", output)
+
+    def test_revived_follow_up_has_direct_answer(self) -> None:
+        result = _cached_event_result(
+            answer="No setup revival is confirmed for DRAM in cached event state.",
+            setup_read=("DRAM: no cached setup revival is confirmed.",),
+        )
+
+        output = format_event_mode_follow_up(
+            result,
+            "Did it revive?",
+            "Using Event Mode state from 0 minutes ago.",
+        )
+
+        self.assertIn("No meaningful recovery is currently supported.", output)
+        self.assertIn("DRAM: no cached setup revival is confirmed.", output)
+
+    def test_generic_what_happened_follow_up_keeps_incident_summary(self) -> None:
+        result = _cached_event_result()
+
+        output = format_event_mode_follow_up(
+            result,
+            "What happened to DRAM?",
+            "Using Event Mode state from 0 minutes ago.",
+        )
+
+        self.assertIn("What happened:", output)
+        self.assertIn("Why it matters:", output)
+        self.assertIn("Setup read:", output)
 
     def test_event_from_today_returns_none_when_symbol_not_present(self) -> None:
         self.assertIsNone(
@@ -158,6 +251,41 @@ def _today_result() -> TodayResult:
         confidence="Current read: 42% - Medium confidence.",
         limitations=("Fallback candles affect the current setup read.",),
         advisory="Research context, not an instruction to trade.",
+    )
+
+
+def _cached_event_result(
+    *,
+    answer: str = "DRAM event read is available from current price, session, catalyst, and setup context.",
+    what_happened: tuple[str, ...] = (
+        "Price snapshot is available from ibkr; freshness is delayed.",
+        "Session context flags an abnormal move.",
+        "Premarket move: -5.4%.",
+        "Company-specific catalyst evidence is present.",
+    ),
+    why_it_matters: tuple[str, ...] = (
+        "DRAM is held; portfolio exposure is 12.0%.",
+        "The setup read is pending confirmation.",
+        "Data quality limits how strongly the event can be interpreted.",
+    ),
+    setup_read: tuple[str, ...] = (
+        "Setup: breakdown; status pending confirmation; direction bearish.",
+        "Invalidation context: Setup invalid if price reclaims the observed anchor.",
+        "Confirmation still needed: Follow-through confirmation is needed.",
+    ),
+) -> event_module.EventModeResult:
+    return event_module.EventModeResult(
+        symbol="DRAM",
+        answer=answer,
+        what_happened=what_happened,
+        why_it_matters=why_it_matters,
+        setup_read=setup_read,
+        confidence="Event read uses setup confidence 60% — Medium confidence.",
+        limitations=(
+            "Price data is delayed.",
+            "Volume confirmation is incomplete.",
+        ),
+        recheck=("Recheck DRAM against the setup read.",),
     )
 
 

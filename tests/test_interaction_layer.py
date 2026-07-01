@@ -794,6 +794,9 @@ class InteractionExecutionTests(unittest.TestCase):
         self.assertEqual(second.plan.intent, InteractionIntent.EVENT_MODE)
         self.assertIn("Fresh Event Mode briefing generated.", first.output)
         self.assertIn("Using Event Mode state from 0 minutes ago.", second.output)
+        self.assertIn("No supported explanation is currently available", second.output)
+        self.assertIn("Evidence:", second.output)
+        self.assertNotIn("What happened:", second.output)
         self.assertIn("event_session_cache.reuse", second.plan.engine_paths[0])
 
     def test_event_followup_without_symbol_uses_latest_warm_event(self) -> None:
@@ -819,6 +822,10 @@ class InteractionExecutionTests(unittest.TestCase):
         patched.assert_not_called()
         self.assertEqual(follow_up.plan.intent, InteractionIntent.EVENT_MODE)
         self.assertIn("Using Event Mode state from 0 minutes ago.", follow_up.output)
+        self.assertTrue(
+            "The move appears" in follow_up.output
+            or "There is not enough evidence" in follow_up.output
+        )
 
     def test_event_question_runs_fresh_existing_analysis_when_cache_insufficient(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:

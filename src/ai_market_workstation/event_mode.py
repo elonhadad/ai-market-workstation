@@ -256,6 +256,35 @@ def format_event_mode_with_disclosure(
     return output
 
 
+def format_event_mode_follow_up(
+    result: EventModeResult,
+    question: str,
+    disclosure: str,
+) -> str:
+    """Render a focused Event answer from cached state without recomputing it."""
+
+    focus = _event_follow_up_focus(question.lower())
+    if focus is None:
+        return format_event_mode_with_disclosure(result, disclosure)
+
+    sections = _focused_event_sections(result, focus)
+    rendered_sections = {
+        **sections,
+        "Advisory": result.advisory,
+    }
+    rendered_sections = {
+        **rendered_sections,
+        "Answer": f"{_sentence(disclosure)}\n{rendered_sections['Answer']}",
+    }
+    rendered = "\n\n".join(
+        _render_section(title, body)
+        for title, body in rendered_sections.items()
+    )
+    assert_safe_response(rendered_sections)
+    validate_trade_intel_text(rendered)
+    return rendered
+
+
 def format_stale_event_session(age_minutes: int) -> str:
     result = unavailable_event_result(
         "event follow-up",
@@ -498,6 +527,256 @@ def _fresh_recheck(
     return tuple(dict.fromkeys(lines))
 
 
+def _event_follow_up_focus(lowered: str) -> str | None:
+    if _asks_why_moving(lowered):
+        return "why_moving"
+    if _asks_serious(lowered):
+        return "serious"
+    if _asks_setup_break(lowered):
+        return "setup_break"
+    if _asks_revive(lowered):
+        return "revived"
+    return None
+
+
+def _focused_event_sections(
+    result: EventModeResult,
+    focus: str,
+) -> dict[str, str]:
+    if focus == "why_moving":
+        answer, evidence = _why_moving_answer_and_evidence(result)
+    elif focus == "serious":
+        answer, evidence = _serious_answer_and_evidence(result)
+    elif focus == "setup_break":
+        answer, evidence = _setup_break_answer_and_evidence(result)
+    elif focus == "revived":
+        answer, evidence = _revived_answer_and_evidence(result)
+    else:  # pragma: no cover - guarded by _event_follow_up_focus.
+        answer, evidence = result.answer, result.what_happened
+
+    return {
+        "Answer": answer,
+        "Evidence": _format_lines(evidence, empty="No focused cached event evidence is available."),
+        "Confidence": _today_text(result.confidence),
+        "Limitations": _format_lines(
+            tuple(_today_text(value) for value in result.limitations),
+            empty="No major limitations were reported.",
+        ),
+        "Recheck": _format_lines(result.recheck),
+    }
+
+
+def _why_moving_answer_and_evidence(
+    result: EventModeResult,
+) -> tuple[str, tuple[str, ...]]:
+    evidence = _dedupe(
+        _lines_matching(
+            result.what_happened,
+            (
+                "abnormal move",
+                "premarket move",
+                "after-hours move",
+                "session context",
+                "catalyst",
+                "price snapshot",
+                "warm Today",
+                "provider refresh",
+            ),
+        )
+        + _lines_matching(
+            result.setup_read + result.why_it_matters,
+            (
+                "setup",
+                "confirmation",
+                "top priorities",
+                "priority",
+                "failed",
+                "revived",
+            ),
+        )
+    )
+    has_catalyst = _contains_any(
+        evidence,
+        ("catalyst evidence is present", "appears sector-driven"),
+    )
+    has_move = _contains_any(evidence, ("flags an abnormal move",)) or (
+        (move := _largest_percent_move(evidence)) is not None
+        and abs(move) >= 3.0
+    )
+    has_setup = _has_positive_setup_evidence(evidence)
+    if has_catalyst:
+        answer = (
+            f"{result.symbol} has catalyst evidence plus session/setup context, "
+            "but confidence and limitations still matter."
+        )
+    elif has_move or has_setup:
+        answer = (
+            f"{result.symbol}'s move is supported by cached session/setup evidence, "
+            "but no reliable catalyst explanation is confirmed."
+        )
+    else:
+        answer = f"No supported explanation is currently available for {result.symbol}'s move."
+    return answer, evidence
+
+
+def _serious_answer_and_evidence(
+    result: EventModeResult,
+) -> tuple[str, tuple[str, ...]]:
+    evidence = _dedupe(
+        _lines_matching(
+            result.what_happened + result.why_it_matters + result.setup_read,
+            (
+                "abnormal move",
+                "premarket move",
+                "after-hours move",
+                "held",
+                "top priorities",
+                "priority",
+                "failed",
+                "pending confirmation",
+                "near confirmation",
+                "invalidation",
+                "data quality",
+            ),
+        )
+    )
+    magnitude = _largest_percent_move(evidence)
+    notable = (
+        magnitude is not None
+        and abs(magnitude) >= 3.0
+        or _contains_any(evidence, ("abnormal move", "top priorities", "priority", "failed", "invalidation"))
+    )
+    data_limited = _contains_any(
+        result.limitations + (result.confidence,),
+        ("low confidence", "data quality", "fallback", "stale", "delayed", "unavailable", "incomplete"),
+    )
+    if notable and data_limited:
+        answer = "The move appears notable, but there is not enough evidence to judge it confidently."
+    elif notable:
+        answer = "The move appears notable."
+    elif evidence:
+        answer = "The move currently appears limited."
+    else:
+        answer = "There is not enough evidence to judge the move confidently."
+    return answer, evidence
+
+
+def _setup_break_answer_and_evidence(
+    result: EventModeResult,
+) -> tuple[str, tuple[str, ...]]:
+    evidence = _dedupe(
+        _lines_matching(
+            (result.answer,) + result.setup_read + result.what_happened,
+            (
+                "failed",
+                "failure",
+                "invalidated",
+                "invalidation",
+                "no setup failure",
+                "no cached setup failure",
+                "pending confirmation",
+                "near confirmation",
+                "developing",
+                "unavailable",
+            ),
+        )
+    )
+    text = " ".join(evidence).lower()
+    if any(term in text for term in ("classified as failed", "setup failure is present", "appears invalidated")):
+        answer = "The setup appears invalidated."
+    elif any(term in text for term in ("no setup failure", "no cached setup failure", "pending confirmation", "near confirmation", "developing")):
+        answer = "No confirmed setup break is detected."
+    else:
+        answer = "There is insufficient evidence to determine whether the setup failed."
+    return answer, evidence
+
+
+def _revived_answer_and_evidence(
+    result: EventModeResult,
+) -> tuple[str, tuple[str, ...]]:
+    evidence = _dedupe(
+        _lines_matching(
+            (result.answer,) + result.setup_read + result.what_happened + result.why_it_matters,
+            (
+                "revived",
+                "revival",
+                "recovering",
+                "recovered",
+                "near confirmation",
+                "pending confirmation",
+                "developing",
+                "unavailable",
+                "no cached setup revival",
+                "no setup revival",
+            ),
+        )
+    )
+    text = " ".join(evidence).lower()
+    if any(term in text for term in ("flagged as revived", "setup revival is present", "appears to be recovering")):
+        answer = "The setup appears to be recovering."
+    elif any(term in text for term in ("unavailable", "data-limited", "data limited")):
+        answer = "Recovery cannot be confirmed."
+    else:
+        answer = "No meaningful recovery is currently supported."
+    return answer, evidence
+
+
+def _lines_matching(
+    values: tuple[str, ...],
+    needles: tuple[str, ...],
+) -> tuple[str, ...]:
+    return tuple(
+        _today_text(value)
+        for value in values
+        if any(needle in value.lower() for needle in needles)
+    )
+
+
+def _contains_any(values: tuple[str, ...], needles: tuple[str, ...]) -> bool:
+    text = " ".join(values).lower()
+    return any(needle in text for needle in needles)
+
+
+def _has_positive_setup_evidence(values: tuple[str, ...]) -> bool:
+    text = " ".join(values).lower()
+    if any(
+        negative in text
+        for negative in (
+            "setup context is unavailable",
+            "setup: none",
+            "no clear setup",
+            "no supported breakout",
+            "no setup-specific confirmation",
+        )
+    ):
+        return False
+    return any(
+        positive in text
+        for positive in (
+            "pending confirmation",
+            "near confirmation",
+            "developing",
+            "failed",
+            "revived",
+            "top priorities",
+            "priority",
+            "invalidation",
+        )
+    )
+
+
+def _largest_percent_move(values: tuple[str, ...]) -> float | None:
+    matches = re.findall(r"([+-]?\d+(?:\.\d+)?)%", " ".join(values))
+    if not matches:
+        return None
+    moves = tuple(float(value) for value in matches)
+    return max(moves, key=lambda value: abs(value))
+
+
+def _dedupe(values: tuple[str, ...]) -> tuple[str, ...]:
+    return tuple(dict.fromkeys(value for value in values if value))
+
+
 def _is_data_limited(
     analysis: AnalysisResult,
     trade_intel: TradeIntelResult,
@@ -529,6 +808,13 @@ def _asks_setup_break(lowered: str) -> bool:
 
 def _asks_revive(lowered: str) -> bool:
     return "revive" in lowered or "revived" in lowered or "came back" in lowered
+
+
+def _asks_why_moving(lowered: str) -> bool:
+    return (
+        "why is" in lowered
+        and "moving" in lowered
+    ) or "why is this moving" in lowered or "why is it moving" in lowered
 
 
 def _asks_serious(lowered: str) -> bool:

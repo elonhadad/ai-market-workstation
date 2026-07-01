@@ -33,6 +33,7 @@ from ai_market_workstation.event_mode import (
     EventSessionCache,
     analyze_event_from_analysis,
     build_event_from_today,
+    format_event_mode_follow_up,
     format_event_mode_with_disclosure,
     format_stale_event_session,
 )
@@ -861,8 +862,9 @@ def _run_event_interaction(
     event_key = _event_cache_key(today_cache_key, symbol)
     event_lookup = event_session_cache.get(event_key)
     if event_lookup.warm and event_lookup.result is not None:
-        output = format_event_mode_with_disclosure(
+        output = format_event_mode_follow_up(
             event_lookup.result,
+            plan.query,
             _reuse_event_disclosure(event_lookup.age_minutes),
         )
         assert_safe_response({"Event Mode": output})
@@ -881,8 +883,9 @@ def _run_event_interaction(
         )
         if event_result is not None:
             event_session_cache.store(event_key, event_result)
-            output = format_event_mode_with_disclosure(
+            output = format_event_mode_follow_up(
                 event_result,
+                plan.query,
                 _reuse_today_disclosure(today_lookup.age_minutes),
             )
             assert_safe_response({"Event Mode": output})
@@ -906,8 +909,9 @@ def _run_event_interaction(
     trade_intel = analyze_trade_intel_from_analysis(analysis, plan.query)
     event_result = analyze_event_from_analysis(plan.query, analysis, trade_intel)
     event_session_cache.store(event_key, event_result)
-    output = format_event_mode_with_disclosure(
+    output = format_event_mode_follow_up(
         event_result,
+        plan.query,
         "Fresh Event Mode briefing generated.",
     )
     assert_safe_response({"Event Mode": output})
@@ -968,8 +972,9 @@ def _try_event_follow_up_reuse(
         else event_cache.latest()
     )
     if lookup.warm and lookup.result is not None:
-        output = format_event_mode_with_disclosure(
+        output = format_event_mode_follow_up(
             lookup.result,
+            query,
             _reuse_event_disclosure(lookup.age_minutes),
         )
         assert_safe_response({"Event Mode": output})
