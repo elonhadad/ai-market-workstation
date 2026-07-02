@@ -43,7 +43,8 @@ class DailyStateFormatterTests(unittest.TestCase):
             output,
         )
         self.assertIn("Changed\nChange detection unavailable.", output)
-        self.assertIn("baseline_unavailable", output)
+        self.assertIn("no prior Today baseline is available", output)
+        self.assertNotIn("baseline_unavailable", output)
 
     def test_unavailable_current_output(self) -> None:
         result = _result(
@@ -65,9 +66,10 @@ class DailyStateFormatterTests(unittest.TestCase):
             "Daily State is unavailable because current Daily Attention is unavailable.",
             output,
         )
-        self.assertIn("current_daily_attention_unavailable", output)
+        self.assertIn("current attention data is unavailable", output)
+        self.assertNotIn("current_daily_attention_unavailable", output)
         self.assertIn(
-            "Current Daily Attention is unavailable; no Daily State baseline comparison was attempted.",
+            "Current attention scan is unavailable; no Today baseline comparison was attempted.",
             output,
         )
 
@@ -322,8 +324,10 @@ class DailyStateFormatterTests(unittest.TestCase):
         )
 
         self.assertIn("Confidence\n64/100.", output)
-        self.assertIn("fallback_candles:75", output)
-        self.assertIn("baseline_scope_mismatch", output)
+        self.assertIn("candle data comes from fallback or historical sources", output)
+        self.assertIn("the previous Today scope is not directly comparable", output)
+        self.assertNotIn("fallback_candles:75", output)
+        self.assertNotIn("baseline_scope_mismatch", output)
         self.assertIn("Limitations\n- Candles are from a fallback provider.", output)
         self.assertIn("Advisory\nResearch context, not an instruction to trade.", output)
 
@@ -345,9 +349,10 @@ class DailyStateFormatterTests(unittest.TestCase):
             )
         )
 
-        self.assertIn("baseline_scope_mismatch", output)
+        self.assertIn("the previous Today scope is not directly comparable", output)
+        self.assertNotIn("baseline_scope_mismatch", output)
         self.assertIn(
-            "Daily State baseline scope symbols differ from the current scope; transitions are not comparable.",
+            "Today baseline scope symbols differ from the current scope; transitions are not comparable.",
             output,
         )
 

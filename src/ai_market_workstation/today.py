@@ -12,6 +12,10 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, time, timedelta
 from typing import Callable
 
+from ai_market_workstation.confidence_wording import (
+    format_trader_confidence_limits,
+    trader_limitation,
+)
 from ai_market_workstation.confidence import confidence_band
 from ai_market_workstation.daily_attention import AttentionLane, PortfolioHistoryReader
 from ai_market_workstation.daily_state import (
@@ -437,16 +441,12 @@ def _confidence(result: DailyStateResult) -> str:
         parts.append("Change read: unavailable until a comparable Today baseline exists.")
 
     if result.confidence_caps:
-        parts.append(
-            "Caps: "
-            + "; ".join(_cap_label(cap) for cap in result.confidence_caps)
-            + "."
-        )
+        parts.append(format_trader_confidence_limits(result.confidence_caps))
     return " ".join(parts)
 
 
 def _limitations(result: DailyStateResult) -> tuple[str, ...]:
-    translated = tuple(_today_text(value) for value in result.limitations)
+    translated = tuple(_today_text(trader_limitation(value)) for value in result.limitations)
     deduped = tuple(dict.fromkeys(value for value in translated if value))
     if len(deduped) <= _MAX_LIMITATIONS:
         return deduped
@@ -790,7 +790,7 @@ def _render_section(title: str, body: str) -> str:
 
 def _formatted_limitations(result: TodayResult) -> str:
     return _format_lines(
-        tuple(_today_text(limitation) for limitation in result.limitations),
+        tuple(_today_text(trader_limitation(limitation)) for limitation in result.limitations),
         empty="No limitations were reported in cached Today state.",
     )
 
@@ -998,13 +998,7 @@ def _is_data_quality_limitation(value: str) -> bool:
 def _cap_label(cap: str) -> str:
     if cap in _CAP_LABELS:
         return _CAP_LABELS[cap]
-    if cap.startswith("analysis:"):
-        return "analysis " + cap.removeprefix("analysis:").replace("_", " ")
-    if cap.startswith("mv_tic:"):
-        parts = cap.split(":", 2)
-        if len(parts) == 3:
-            return f"setup read capped at {parts[1]} because {parts[2]}"
-    return _today_text(cap.replace("_", " "))
+    return _today_text(trader_limitation(cap).rstrip("."))
 
 
 def _today_text(value: str) -> str:

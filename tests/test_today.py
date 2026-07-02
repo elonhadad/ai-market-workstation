@@ -202,7 +202,7 @@ class TodayCockpitTests(unittest.TestCase):
         output = format_today(result)
 
         self.assertIn("no prior Today baseline", output)
-        self.assertIn("analysis fallback candles", output)
+        self.assertIn("candle data comes from fallback or historical sources", output)
         self.assertIn("No prior Today previous baseline snapshot is available.", output)
         self.assertIn("current attention scan analysis used fallback candles.", output)
         self.assertIn("Research context, not an instruction to trade.", output)
@@ -219,7 +219,7 @@ class TodayCockpitTests(unittest.TestCase):
 
         output = format_today(result)
 
-        self.assertIn("portfolio context stale", output)
+        self.assertIn("data is stale", output)
         self.assertIn(
             "Portfolio context is based on a previously captured holdings snapshot.",
             output,
@@ -406,7 +406,9 @@ class TodayCockpitTests(unittest.TestCase):
         result = _today_result(
             confidence=(
                 "Current read: 40% - Low confidence. "
-                "Caps: analysis fallback candles; setup read capped at 45 because stale data."
+                "Confidence is limited mainly because:\n"
+                "- candle data comes from fallback or historical sources\n"
+                "- data is stale (confidence cap: 45%)"
             )
         )
 
@@ -417,7 +419,7 @@ class TodayCockpitTests(unittest.TestCase):
         )
 
         self.assertIn("\n\nConfidence:", output)
-        self.assertIn("Caps:", output)
+        self.assertIn("Confidence is limited mainly because:", output)
         self.assertNotIn("\n\nTop priorities:", output)
         self.assertNotIn("\n\nLimitations:", output)
         self.assertNotIn("\n\nChanged since last review:", output)

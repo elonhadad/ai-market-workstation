@@ -381,7 +381,8 @@ class InteractionExecutionTests(unittest.TestCase):
         self.assertIn("\n\nEvidence:", result.output)
         self.assertIn("\n\nConfidence:", result.output)
         self.assertIn("\n\nLimitations:", result.output)
-        self.assertIn("MV-TIC confidence", result.output)
+        self.assertIn("Setup confidence", result.output)
+        self.assertNotIn("MV-TIC confidence", result.output)
         self.assertNotIn("Data status\n", result.output)
         validate_advisory_text(result.output)
 
@@ -523,7 +524,8 @@ class InteractionExecutionTests(unittest.TestCase):
         self.assertIsNotNone(result.daily_state_result)
         self.assertFalse(result.daily_state_result.available)
         self.assertIn("no prior Daily State snapshot exists", result.output)
-        self.assertIn("baseline_unavailable", result.output)
+        self.assertIn("no prior Today baseline is available", result.output)
+        self.assertNotIn("baseline_unavailable", result.output)
         self.assertIn("DailyStateStore.insert_snapshot", result.plan.engine_paths[0])
         validate_advisory_text(result.output)
 

@@ -4,6 +4,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
+from ai_market_workstation.confidence_wording import (
+    format_trader_confidence_limits,
+    trader_limitations,
+)
 from ai_market_workstation.models import AnalysisResult
 from ai_market_workstation.safety import (
     assert_safe_response,
@@ -92,7 +96,7 @@ def compare_symbols(
                 "symbols are required."
             ),
             limitations=(
-                "At least two existing AnalysisResult and MV-TIC result pairs are required.",
+                "At least two existing symbol analysis and setup-read result pairs are required.",
             ),
         )
 
@@ -150,7 +154,7 @@ def compare_symbols(
             all_low_confidence=all_low,
             conclusion=(
                 "No setup comparison is supported because fewer than two symbols "
-                "have available MV-TIC setup classifications."
+                "have available setup classifications."
             ),
             limitations=(
                 _comparison_limitations(items)
@@ -202,7 +206,7 @@ def compare_symbols(
     elif len(strongest) > 1:
         conclusion = (
             "No single strongest setup is identified because "
-            f"{_join_symbols(strongest)} have equivalent MV-TIC structural evidence."
+            f"{_join_symbols(strongest)} have equivalent setup structural evidence."
         )
         strongest_output = strongest
     else:
@@ -237,7 +241,7 @@ def format_symbol_comparison(result: SymbolComparisonResult) -> str:
             result.strongest,
             empty=(
                 "No reliable strongest setup is identified from the available "
-                "MV-TIC evidence."
+                "setup evidence."
             ),
         ),
         "Weakest setup": _format_extreme(
@@ -334,7 +338,7 @@ def _comparison_limitations(
             )
         limitations.extend(
             f"{symbol}: {limitation}"
-            for limitation in item.trade_intel.limitations
+            for limitation in trader_limitations(item.trade_intel.limitations)
         )
     return tuple(dict.fromkeys(limitations))
 
@@ -404,14 +408,13 @@ def _format_confidence_comparison(result: SymbolComparisonResult) -> str:
         caps = [
             *trade_intel.analysis_confidence_caps,
             *(
-                f"{cap.maximum_score}% maximum — {cap.reason.rstrip('.')}"
+                f"{cap.maximum_score}% maximum because {cap.reason.rstrip('.')}"
                 for cap in trade_intel.confidence.caps_applied
             ),
         ]
+        limits = format_trader_confidence_limits(caps, empty="none reported")
         lines.append(
-            f"{trade_intel.symbol} confidence caps: "
-            + ("; ".join(caps) if caps else "none reported")
-            + "."
+            f"{trade_intel.symbol} confidence limits:\n{limits}"
         )
     lines.append(
         "Highest confidence: "

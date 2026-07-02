@@ -11,6 +11,11 @@ from datetime import date, timedelta
 from enum import Enum
 from typing import Literal, Protocol
 
+from ai_market_workstation.confidence_wording import (
+    format_trader_confidence_limits,
+    trader_confidence_limit,
+    trader_limitations,
+)
 from ai_market_workstation.daily_attention import (
     AttentionLane,
     DailyAttentionResult,
@@ -548,7 +553,7 @@ def _transition_symbols(
 def _format_daily_state_confidence(result: DailyStateResult) -> str:
     lines = [f"{result.confidence}/100."]
     if result.confidence_caps:
-        lines.append("Caps: " + "; ".join(result.confidence_caps) + ".")
+        lines.append(format_trader_confidence_limits(result.confidence_caps))
     else:
         lines.append("Caps: none.")
     return "\n".join(lines)
@@ -557,7 +562,7 @@ def _format_daily_state_confidence(result: DailyStateResult) -> str:
 def _format_daily_state_limitations(result: DailyStateResult) -> str:
     if not result.limitations:
         return "None stated."
-    return "\n".join(f"- {limitation}" for limitation in result.limitations)
+    return "\n".join(f"- {limitation}" for limitation in trader_limitations(result.limitations))
 
 
 def _material_transitions(
@@ -577,11 +582,17 @@ def _format_transition_line(transition: DailyStateTransition) -> str:
         f"confidence {transition.confidence}/100",
     ]
     if transition.confidence_caps:
-        parts.append("caps " + ", ".join(transition.confidence_caps))
+        parts.append(
+            "confidence limits "
+            + ", ".join(
+                trader_confidence_limit(cap)
+                for cap in transition.confidence_caps
+            )
+        )
     if transition.evidence:
         parts.append("evidence " + " ".join(transition.evidence))
     if transition.limitations:
-        parts.append("limitations " + " ".join(transition.limitations))
+        parts.append("limitations " + " ".join(trader_limitations(transition.limitations)))
     return "; ".join(parts) + "."
 
 

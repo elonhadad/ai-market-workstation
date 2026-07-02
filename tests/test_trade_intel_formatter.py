@@ -165,10 +165,10 @@ class TradeIntelFormatterContractTests(unittest.TestCase):
             confidence_score=90,
         )
         self.assertTrue(result.confidence.caps_applied)
-        self.assertIn("Analysis confidence caps: delayed_price:85", output)
-        for cap in result.confidence.caps_applied:
-            self.assertIn(f"{cap.maximum_score}% maximum", output)
-            self.assertIn(cap.reason, output)
+        self.assertIn("Confidence is limited mainly because:", output)
+        self.assertIn("price data is delayed (confidence cap: 85%)", output)
+        self.assertIn("volume confirmation is incomplete (confidence cap: 60%)", output)
+        self.assertNotIn("delayed_price:85", output)
 
     def test_stale_data_is_visible_in_setup_lead(self) -> None:
         _, output = _report(
@@ -385,10 +385,9 @@ class FocusedTradeIntelFormatterTests(unittest.TestCase):
             TradeIntelQuestionFocus.SETUP,
         )
 
-        self.assertIn("Analysis confidence caps: stale_cache_primary_source:65", output)
-        for cap in result.confidence.caps_applied:
-            self.assertIn(f"{cap.maximum_score}% maximum", output)
-            self.assertIn(cap.reason, output)
+        self.assertIn("Confidence is limited mainly because:", output)
+        self.assertIn("price data is stale or cached (confidence cap: 65%)", output)
+        self.assertNotIn("stale_cache_primary_source:65", output)
         self.assertIn("Limitations:", output)
         self.assertTrue(
             output.endswith(

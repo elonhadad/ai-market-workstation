@@ -12,6 +12,10 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Callable
 
+from ai_market_workstation.confidence_wording import (
+    format_trader_confidence_limits,
+    trader_limitations,
+)
 from ai_market_workstation.market_session import (
     MarketSession,
     current_market_session,
@@ -234,7 +238,7 @@ def format_event_mode(result: EventModeResult) -> str:
         "Setup read": _format_lines(result.setup_read),
         "Confidence": result.confidence,
         "Limitations": _format_lines(
-            result.limitations,
+            trader_limitations(result.limitations),
             empty="No major limitations were reported.",
         ),
         "Recheck": _format_lines(result.recheck),
@@ -479,7 +483,7 @@ def _fresh_confidence(
         for cap in trade_intel.confidence.caps_applied
     )
     if caps:
-        parts.append("Caps: " + "; ".join(dict.fromkeys(caps)) + ".")
+        parts.append(format_trader_confidence_limits(dict.fromkeys(caps)))
     return " ".join(parts)
 
 
@@ -504,7 +508,9 @@ def _fresh_limitations(
         limitations.append("Catalyst context is unavailable.")
     if not limitations:
         return ()
-    return tuple(dict.fromkeys(_today_text(item) for item in limitations if item))
+    return tuple(
+        dict.fromkeys(_today_text(item) for item in trader_limitations(limitations) if item)
+    )
 
 
 def _fresh_recheck(
@@ -559,7 +565,7 @@ def _focused_event_sections(
         "Evidence": _format_lines(evidence, empty="No focused cached event evidence is available."),
         "Confidence": _today_text(result.confidence),
         "Limitations": _format_lines(
-            tuple(_today_text(value) for value in result.limitations),
+            tuple(_today_text(value) for value in trader_limitations(result.limitations)),
             empty="No major limitations were reported.",
         ),
         "Recheck": _format_lines(result.recheck),

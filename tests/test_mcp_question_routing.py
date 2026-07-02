@@ -56,7 +56,7 @@ class McpQuestionRoutingTests(unittest.TestCase):
             ("What should I review first?", "risk-review priority"),
             ("Does RGTI have a valid breakout?", "RGTI"),
             ("What invalidates DRAM?", "invalidation"),
-            ("Compare RGTI QBTS IONQ", "MV-TIC structural evidence"),
+            ("Compare RGTI QBTS IONQ", "setup structural evidence"),
             ("How does premarket look today?", "Premarket"),
             ("What deserves my attention today?", "Portfolio Attention"),
             ("What is near confirmation?", "Near Confirmation"),

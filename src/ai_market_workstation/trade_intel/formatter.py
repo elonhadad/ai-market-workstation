@@ -4,6 +4,11 @@ from __future__ import annotations
 
 import re
 
+from ai_market_workstation.confidence_wording import (
+    format_trader_confidence_limits,
+    trader_limitation,
+    trader_limitations,
+)
 from ai_market_workstation.safety import (
     assert_safe_response,
     validate_trade_intel_text,
@@ -36,8 +41,8 @@ def format_trade_intel(result: TradeIntelResult) -> str:
         "Session context": _format_session(result),
         "Confidence": _format_confidence(result),
         "Limitations": _format_items(
-            result.limitations,
-            empty="No additional MV-TIC limitations were reported.",
+            trader_limitations(result.limitations),
+            empty="No additional setup-read limitations were reported.",
         ),
         "Advisory note": result.advisory_note,
     }
@@ -130,7 +135,7 @@ def _format_focused_setup_answer(result: TradeIntelResult) -> str:
     if requested_kind is not None and setup.kind is not requested_kind:
         return (
             f"{result.symbol} does not have a supported {requested_kind.value} setup. "
-            f"MV-TIC classifies the current structure as {_article(setup.kind.value)} "
+            f"The setup read classifies the current structure as {_article(setup.kind.value)} "
             f"{setup.kind.value} setup with status "
             f"{setup.status.value.replace('_', ' ')}."
         )
@@ -142,7 +147,7 @@ def _format_focused_setup_answer(result: TradeIntelResult) -> str:
     if setup.status is SetupStatus.PENDING_CONFIRMATION:
         return (
             f"{result.symbol} does not have a confirmed {kind} setup. "
-            f"MV-TIC classifies it as a {direction} {kind} pending confirmation."
+            f"The setup read classifies it as a {direction} {kind} pending confirmation."
         )
     if setup.status is SetupStatus.FAILED:
         return (
@@ -177,7 +182,7 @@ def _format_focused_confirmation_answer(result: TradeIntelResult) -> str:
     if setup.status is SetupStatus.CONFIRMED:
         return (
             f"{result.symbol}'s {setup.kind.value} setup is classified as confirmed; "
-            "MV-TIC identifies no additional structural confirmation."
+            "the setup read identifies no additional structural confirmation."
         )
     return (
         f"{result.symbol}'s {setup.kind.value} setup still needs the listed "
@@ -232,28 +237,16 @@ def _format_focused_evidence(
 
 def _format_focused_confidence(result: TradeIntelResult) -> str:
     lines = [
-        f"MV-TIC confidence: {result.confidence.final_score}% — "
+        f"Setup confidence: {result.confidence.final_score}% — "
         f"{result.confidence.band}.",
         f"Base analysis confidence: {result.confidence.base_score}%.",
     ]
-    if result.analysis_confidence_caps:
-        lines.append(
-            "Analysis confidence caps: "
-            + "; ".join(result.analysis_confidence_caps)
-            + "."
-        )
-    if result.confidence.caps_applied:
-        lines.append("MV-TIC confidence caps:")
-        lines.extend(
-            f"- {cap.maximum_score}% maximum — {_sentence(cap.reason)}"
-            for cap in result.confidence.caps_applied
-        )
+    cap_lines = _confidence_limit_values(result)
+    if cap_lines:
+        lines.append(format_trader_confidence_limits(cap_lines))
     if result.limitations:
         lines.append("Limitations:")
-        lines.extend(
-            f"- {_sentence(limitation)}"
-            for limitation in result.limitations
-        )
+        lines.extend(f"- {limitation}" for limitation in trader_limitations(result.limitations))
     else:
         lines.append("Limitations: none reported.")
     return "\n".join(lines)
@@ -355,29 +348,27 @@ def _format_session(result: TradeIntelResult) -> str:
 def _format_confidence(result: TradeIntelResult) -> str:
     confidence = result.confidence
     lines = [
-        f"MV-TIC confidence: {confidence.final_score}% — {confidence.band}.",
+        f"Setup confidence: {confidence.final_score}% — {confidence.band}.",
         f"Base analysis confidence: {confidence.base_score}%.",
     ]
-    if result.analysis_confidence_caps:
-        lines.append(
-            "Analysis confidence caps: "
-            + "; ".join(result.analysis_confidence_caps)
-            + "."
-        )
+    cap_lines = _confidence_limit_values(result)
+    if cap_lines:
+        lines.append(format_trader_confidence_limits(cap_lines))
     else:
-        lines.append("Analysis confidence caps: none reported.")
-
-    if confidence.caps_applied:
-        lines.append("MV-TIC confidence caps:")
-        lines.extend(
-            f"- {cap.maximum_score}% maximum — {_sentence(cap.reason)}"
-            for cap in confidence.caps_applied
-        )
-    else:
-        lines.append("MV-TIC confidence caps: none applied.")
+        lines.append("Confidence caps: none applied.")
     if confidence.reason:
-        lines.append(f"Reason: {_sentence(confidence.reason)}")
+        lines.append(f"Reason: {trader_limitation(confidence.reason)}")
     return "\n".join(lines)
+
+
+def _confidence_limit_values(result: TradeIntelResult) -> tuple[str, ...]:
+    return (
+        *result.analysis_confidence_caps,
+        *(
+            f"{cap.maximum_score}% maximum because {cap.reason}"
+            for cap in result.confidence.caps_applied
+        ),
+    )
 
 
 def _anchor_summary(anchor: LevelAnchor) -> str:

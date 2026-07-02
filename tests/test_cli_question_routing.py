@@ -51,7 +51,7 @@ class CliQuestionRoutingTests(unittest.TestCase):
             (
                 "Compare RGTI QBTS IONQ",
                 "symbol_comparison.compare_symbols",
-                "MV-TIC structural evidence",
+                "setup structural evidence",
             ),
             (
                 "How does premarket look today?",
@@ -170,7 +170,8 @@ class CliQuestionRoutingTests(unittest.TestCase):
         self.assertEqual(first_exit, 0)
         self.assertIn("daily_state.analyze_daily_state", first_output)
         self.assertIn("no prior Daily State snapshot exists", first_output)
-        self.assertIn("baseline_unavailable", first_output)
+        self.assertIn("no prior Today baseline is available", first_output)
+        self.assertNotIn("baseline_unavailable", first_output)
 
         self.assertEqual(second_exit, 0)
         self.assertIn("daily_state.analyze_daily_state", second_output)
