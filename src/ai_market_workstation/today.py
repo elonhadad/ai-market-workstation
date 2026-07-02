@@ -12,6 +12,10 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, time, timedelta
 from typing import Callable
 
+from ai_market_workstation.analysis_session import (
+    AnalysisSession,
+    build_analysis_session_from_attention,
+)
 from ai_market_workstation.confidence_wording import (
     compress_trader_limitations,
     format_read_quality,
@@ -47,6 +51,7 @@ class TodayResult:
     confidence: str
     limitations: tuple[str, ...]
     advisory: str
+    analysis_session: AnalysisSession | None = None
 
 
 @dataclass(frozen=True)
@@ -219,6 +224,11 @@ def analyze_today(
         confidence=_confidence(daily_state),
         limitations=limitations,
         advisory=daily_state.advisory_note,
+        analysis_session=(
+            build_analysis_session_from_attention(daily_state.attention_result)
+            if daily_state.attention_result is not None
+            else None
+        ),
     )
 
 

@@ -3,6 +3,7 @@ from __future__ import annotations
 import sys
 import tempfile
 import unittest
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
@@ -10,6 +11,10 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 import ai_market_workstation.interaction as interaction_module  # noqa: E402
+from ai_market_workstation.analysis_session import (  # noqa: E402
+    AnalysisSession,
+    AnalysisSessionSymbol,
+)
 from ai_market_workstation.interaction import (  # noqa: E402
     InteractionIntent,
     _format_positions,
@@ -29,7 +34,11 @@ from ai_market_workstation.models import (  # noqa: E402
 )
 from ai_market_workstation.safety import SafetyViolation, validate_advisory_text  # noqa: E402
 from ai_market_workstation.today import TodayResult, TodaySessionCache  # noqa: E402
-from ai_market_workstation.trade_intel import TradeIntelQuestionFocus  # noqa: E402
+from ai_market_workstation.trade_intel import (  # noqa: E402
+    TradeIntelQuestionFocus,
+    analyze_trade_intel_from_analysis,
+)
+from tests.fixtures.trade_intel_fixtures import analysis_result  # noqa: E402
 
 
 class InteractionRoutingTests(unittest.TestCase):
@@ -986,7 +995,7 @@ class InteractionExecutionTests(unittest.TestCase):
         self.assertIn("MRVL", refreshed.output)
         self.assertIn("Fresh Today briefing generated.", refreshed.output)
 
-    def test_non_today_questions_do_not_reuse_warm_cache(self) -> None:
+    def test_non_today_questions_without_analysis_session_do_not_reuse_plain_today_cache(self) -> None:
         now = datetime(2026, 6, 29, 14, 0, tzinfo=UTC)
         cache = TodaySessionCache(clock=lambda: now)
 
@@ -1021,6 +1030,205 @@ class InteractionExecutionTests(unittest.TestCase):
         self.assertEqual(comparison.plan.intent, InteractionIntent.SYMBOL_COMPARISON)
         self.assertNotIn("Using Today state", analysis.output)
         self.assertNotIn("Using Today state", comparison.output)
+
+    def test_analysis_session_reuses_today_analysis_for_event_setup_and_comparison(self) -> None:
+        now = datetime(2026, 6, 29, 14, 0, tzinfo=UTC)
+        today_cache = TodaySessionCache(clock=lambda: now)
+        event_cache = EventSessionCache(clock=lambda: now)
+        dram = _session_analysis("DRAM")
+        mrvl = _session_analysis("MRVL")
+        today_result = _today_result_with_analysis_session(dram, mrvl)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "daily_state.sqlite"
+            with patch.object(
+                interaction_module,
+                "analyze_today",
+                return_value=today_result,
+            ):
+                first = run_interaction(
+                    "Today",
+                    providers="mock",
+                    daily_state_db_path=db_path,
+                    today_session_cache=today_cache,
+                    event_session_cache=event_cache,
+                )
+
+            with patch.object(interaction_module, "analyze_with_mocks") as patched:
+                event = run_interaction(
+                    "What happened to DRAM?",
+                    providers="mock",
+                    daily_state_db_path=db_path,
+                    today_session_cache=today_cache,
+                    event_session_cache=event_cache,
+                )
+                moving = run_interaction(
+                    "Why is DRAM moving?",
+                    providers="mock",
+                    daily_state_db_path=db_path,
+                    today_session_cache=today_cache,
+                    event_session_cache=event_cache,
+                )
+                invalidation = run_interaction(
+                    "What invalidates DRAM?",
+                    providers="mock",
+                    daily_state_db_path=db_path,
+                    today_session_cache=today_cache,
+                    event_session_cache=event_cache,
+                )
+                comparison = run_interaction(
+                    "Compare DRAM and MRVL",
+                    providers="mock",
+                    daily_state_db_path=db_path,
+                    today_session_cache=today_cache,
+                    event_session_cache=event_cache,
+                )
+
+        patched.assert_not_called()
+        self.assertIn("Fresh Today briefing generated.", first.output)
+        self.assertIn("Using analysis session from 0 minutes ago.", event.output)
+        self.assertIn("analysis_session_reuse", event.plan.engine_paths[0])
+        self.assertIs(event.analysis_results[0], dram)
+        self.assertIs(event.trade_intel_results[0], today_result.analysis_session.get("DRAM").trade_intel)
+        self.assertIn("Using Event Mode state from 0 minutes ago.", moving.output)
+        self.assertIn("Using analysis session from 0 minutes ago.", invalidation.output)
+        self.assertIs(invalidation.analysis_results[0], dram)
+        self.assertIs(
+            invalidation.trade_intel_results[0],
+            today_result.analysis_session.get("DRAM").trade_intel,
+        )
+        self.assertIn("Using analysis session from 0 minutes ago.", comparison.output)
+        self.assertEqual(comparison.plan.intent, InteractionIntent.SYMBOL_COMPARISON)
+        self.assertIs(comparison.analysis_results[0], dram)
+        self.assertIs(comparison.analysis_results[1], mrvl)
+        self.assertEqual(
+            comparison.analysis_results[0].data_status.price.timestamp,
+            dram.data_status.price.timestamp,
+        )
+        self.assertEqual(
+            comparison.trade_intel_results[0].confidence.final_score,
+            invalidation.trade_intel_results[0].confidence.final_score,
+        )
+
+    def test_analysis_session_missing_symbol_uses_existing_analysis_path(self) -> None:
+        now = datetime(2026, 6, 29, 14, 0, tzinfo=UTC)
+        today_cache = TodaySessionCache(clock=lambda: now)
+        dram = _session_analysis("DRAM")
+        qbts = _session_analysis("QBTS")
+        today_result = _today_result_with_analysis_session(dram)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "daily_state.sqlite"
+            with patch.object(
+                interaction_module,
+                "analyze_today",
+                return_value=today_result,
+            ):
+                run_interaction(
+                    "Today",
+                    providers="mock",
+                    daily_state_db_path=db_path,
+                    today_session_cache=today_cache,
+                )
+
+            with patch.object(
+                interaction_module,
+                "analyze_with_mocks",
+                return_value=qbts,
+            ) as patched:
+                comparison = run_interaction(
+                    "Compare DRAM and QBTS",
+                    providers="mock",
+                    daily_state_db_path=db_path,
+                    today_session_cache=today_cache,
+                )
+
+        patched.assert_called_once()
+        self.assertIn("Using analysis session from 0 minutes ago.", comparison.output)
+        self.assertIs(comparison.analysis_results[0], dram)
+        self.assertIs(comparison.analysis_results[1], qbts)
+
+    def test_refresh_today_replaces_analysis_session_snapshot(self) -> None:
+        now = datetime(2026, 6, 29, 14, 0, tzinfo=UTC)
+        today_cache = TodaySessionCache(clock=lambda: now)
+        old_dram = _session_analysis("DRAM", price_timestamp="2026-06-29T13:30:00Z")
+        old_mrvl = _session_analysis("MRVL", price_timestamp="2026-06-29T13:30:00Z")
+        new_dram = _session_analysis("DRAM", price_timestamp="2026-06-29T13:35:00Z")
+        new_mrvl = _session_analysis("MRVL", price_timestamp="2026-06-29T13:35:00Z")
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "daily_state.sqlite"
+            with patch.object(
+                interaction_module,
+                "analyze_today",
+                side_effect=(
+                    _today_result_with_analysis_session(old_dram, old_mrvl),
+                    _today_result_with_analysis_session(new_dram, new_mrvl),
+                ),
+            ):
+                run_interaction(
+                    "Today",
+                    providers="mock",
+                    daily_state_db_path=db_path,
+                    today_session_cache=today_cache,
+                )
+                run_interaction(
+                    "Refresh Today",
+                    providers="mock",
+                    daily_state_db_path=db_path,
+                    today_session_cache=today_cache,
+                )
+
+            with patch.object(interaction_module, "analyze_with_mocks") as patched:
+                comparison = run_interaction(
+                    "Compare DRAM and MRVL",
+                    providers="mock",
+                    daily_state_db_path=db_path,
+                    today_session_cache=today_cache,
+                )
+
+        patched.assert_not_called()
+        self.assertIs(comparison.analysis_results[0], new_dram)
+        self.assertIs(comparison.analysis_results[1], new_mrvl)
+        self.assertIsNot(comparison.analysis_results[0], old_dram)
+        self.assertIn("2026-06-29T13:35:00Z", comparison.analysis_results[0].data_status.price.timestamp)
+
+    def test_expired_analysis_session_falls_back_to_existing_analysis(self) -> None:
+        current = datetime(2026, 6, 29, 14, 0, tzinfo=UTC)
+        today_cache = TodaySessionCache(clock=lambda: current)
+        old_dram = _session_analysis("DRAM", price_timestamp="2026-06-29T13:30:00Z")
+        fresh_dram = _session_analysis("DRAM", price_timestamp="2026-06-29T13:36:00Z")
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "daily_state.sqlite"
+            with patch.object(
+                interaction_module,
+                "analyze_today",
+                return_value=_today_result_with_analysis_session(old_dram),
+            ):
+                run_interaction(
+                    "Today",
+                    providers="mock",
+                    daily_state_db_path=db_path,
+                    today_session_cache=today_cache,
+                )
+                current = current + timedelta(minutes=6)
+
+            with patch.object(
+                interaction_module,
+                "analyze_with_mocks",
+                return_value=fresh_dram,
+            ) as patched:
+                invalidation = run_interaction(
+                    "What invalidates DRAM?",
+                    providers="mock",
+                    daily_state_db_path=db_path,
+                    today_session_cache=today_cache,
+                )
+
+        patched.assert_called_once()
+        self.assertIs(invalidation.analysis_results[0], fresh_dram)
+        self.assertNotIn("Using analysis session", invalidation.output)
 
     def test_premarket_portfolio_request_uses_session_output(self) -> None:
         result = run_interaction("How does the premarket look for my portfolio?", providers="mock")
@@ -1190,6 +1398,71 @@ def _today_result_for_interaction(symbol: str = "DRAM") -> TodayResult:
         confidence="Current read: 60% - Medium confidence.",
         limitations=("Fallback candles affect the current setup read.",),
         advisory="Research context, not an instruction to trade.",
+    )
+
+
+def _today_result_with_analysis_session(*analyses) -> TodayResult:
+    symbols = tuple(analysis.symbol.upper() for analysis in analyses)
+    trade_intel = {
+        analysis.symbol.upper(): analyze_trade_intel_from_analysis(
+            analysis,
+            "Today",
+        )
+        for analysis in analyses
+    }
+    top_priority = symbols[0] if symbols else "DRAM"
+    return TodayResult(
+        top_summary=(
+            "Today has one review priority.",
+            f"Look first: {top_priority} — Near confirmation.",
+        ),
+        top_priorities=tuple(
+            f"{symbol} — Near confirmation. Setup is near confirmation. "
+            "Confidence: 60% - Medium confidence."
+            for symbol in symbols[:3]
+        )
+        or (
+            "DRAM — Near confirmation. Setup is near confirmation. "
+            "Confidence: 60% - Medium confidence.",
+        ),
+        changed_since_last_review=(
+            "No material change detected since the last comparable review.",
+        ),
+        confidence="Current read: 60% - Medium confidence.",
+        limitations=("Fallback candles affect the current setup read.",),
+        advisory="Research context, not an instruction to trade.",
+        analysis_session=AnalysisSession(
+            symbols=tuple(
+                AnalysisSessionSymbol(
+                    symbol=analysis.symbol.upper(),
+                    analysis=analysis,
+                    trade_intel=trade_intel[analysis.symbol.upper()],
+                    sources=("portfolio",),
+                    confidence="60% - Medium confidence",
+                    limitations=("Fallback candles affect the current setup read.",),
+                    provider_provenance=("candles:mock:delayed",),
+                )
+                for analysis in analyses
+            ),
+            captured_at_utc="2026-06-29T13:30:00Z",
+            captured_at_israel="2026-06-29T16:30:00+03:00",
+            market_date_et="2026-06-29",
+            market_session="regular",
+            scope_symbols=symbols,
+            limitations=("Fallback candles affect the current setup read.",),
+        ),
+    )
+
+
+def _session_analysis(
+    symbol: str,
+    *,
+    price_timestamp: str = "2026-06-29T13:30:00Z",
+):
+    return replace(
+        analysis_result(price_timestamp=price_timestamp),
+        symbol=symbol,
+        is_held=True,
     )
 
 

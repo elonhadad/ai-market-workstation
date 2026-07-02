@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import Enum
 from pathlib import Path
 
@@ -12,6 +12,10 @@ from ai_market_workstation.analysis import (
     analyze_with_mocks,
     build_configured_router,
     build_mock_router,
+)
+from ai_market_workstation.analysis_session import (
+    AnalysisSession,
+    AnalysisSessionSymbol,
 )
 from ai_market_workstation.concise_response import (
     ConciseResponseKind,
@@ -724,16 +728,32 @@ def run_interaction(
         assert_safe_response({"Portfolio analysis": output})
         return InteractionResult(plan=plan, output=output, portfolio_result=result)
 
+    analysis_session_lookup = _warm_analysis_session_lookup(today_cache, today_cache_key)
+    analysis_session_age = (
+        analysis_session_lookup.age_minutes
+        if analysis_session_lookup is not None
+        else None
+    )
     results: list[AnalysisResult] = []
     trade_intel_results: list[TradeIntelResult] = []
     outputs: list[str] = []
+    reused_session_symbols: list[str] = []
     for symbol in plan.symbols:
-        request = AnalysisRequest(symbol=symbol, mode=plan.mode, degraded=degraded)
-        result = (
-            analyze_with_mocks(request)
-            if providers == "mock"
-            else analyze_with_configured_providers(request, config_path=config_path)
+        session_symbol = (
+            _analysis_session_symbol(analysis_session_lookup.result, symbol)
+            if analysis_session_lookup is not None
+            else None
         )
+        if session_symbol is not None:
+            result = session_symbol.analysis
+            reused_session_symbols.append(symbol)
+        else:
+            request = AnalysisRequest(symbol=symbol, mode=plan.mode, degraded=degraded)
+            result = (
+                analyze_with_mocks(request)
+                if providers == "mock"
+                else analyze_with_configured_providers(request, config_path=config_path)
+            )
         results.append(result)
         if plan.intent in {
             InteractionIntent.TRADE_INTEL,
@@ -745,7 +765,11 @@ def run_interaction(
                 and focus is None
             ):
                 raise ValueError("Trade-intel interaction plan requires a focus.")
-            trade_intel = analyze_trade_intel_from_analysis(result, plan.query)
+            trade_intel = (
+                _trade_intel_from_session_symbol(session_symbol, plan.query)
+                if session_symbol is not None
+                else analyze_trade_intel_from_analysis(result, plan.query)
+            )
             trade_intel_results.append(trade_intel)
             if plan.intent is InteractionIntent.TRADE_INTEL:
                 assert focus is not None
@@ -788,6 +812,13 @@ def run_interaction(
         )
     else:
         output = "\n\n---\n\n".join(outputs)
+    if reused_session_symbols and analysis_session_age is not None:
+        output = _with_analysis_session_disclosure(output, analysis_session_age)
+        plan = _analysis_session_reuse_plan(
+            plan,
+            reused_session_symbols,
+            analysis_session_age,
+        )
     section_name = (
         "Symbol comparison"
         if plan.intent is InteractionIntent.SYMBOL_COMPARISON
@@ -890,6 +921,38 @@ def _run_event_interaction(
         )
 
     today_lookup = today_session_cache.get(today_cache_key)
+    session_symbol = (
+        _analysis_session_symbol(today_lookup.result, symbol)
+        if today_lookup.warm
+        else None
+    )
+    if session_symbol is not None:
+        trade_intel = _trade_intel_from_session_symbol(session_symbol, plan.query)
+        event_result = analyze_event_from_analysis(
+            plan.query,
+            session_symbol.analysis,
+            trade_intel,
+        )
+        event_session_cache.store(event_key, event_result)
+        output = format_event_mode_follow_up(
+            event_result,
+            plan.query,
+            _reuse_analysis_session_disclosure(today_lookup.age_minutes),
+        )
+        assert_safe_response({"Event Mode": output})
+        return InteractionResult(
+            plan=_event_analysis_session_reuse_plan(
+                plan.query,
+                symbol,
+                today_lookup.age_minutes,
+            ),
+            output=output,
+            analysis_results=(session_symbol.analysis,),
+            trade_intel_results=(trade_intel,),
+            today_result=today_lookup.result,
+            event_result=event_result,
+        )
+
     if today_lookup.warm and today_lookup.result is not None:
         event_result = build_event_from_today(
             today_lookup.result,
@@ -1050,6 +1113,38 @@ def _event_cache_key(today_cache_key: tuple[str, ...], symbol: str) -> tuple[str
     return (*today_cache_key, "event", symbol.upper())
 
 
+def _warm_analysis_session_lookup(
+    today_cache: TodaySessionCache,
+    today_cache_key: tuple[str, ...],
+):
+    lookup = today_cache.get(today_cache_key)
+    if (
+        lookup.warm
+        and lookup.result is not None
+        and lookup.result.analysis_session is not None
+    ):
+        return lookup
+    return None
+
+
+def _analysis_session_symbol(
+    today_result: TodayResult | None,
+    symbol: str,
+) -> AnalysisSessionSymbol | None:
+    if today_result is None or today_result.analysis_session is None:
+        return None
+    return today_result.analysis_session.get(symbol)
+
+
+def _trade_intel_from_session_symbol(
+    session_symbol: AnalysisSessionSymbol,
+    question: str,
+) -> TradeIntelResult:
+    if session_symbol.trade_intel is not None:
+        return session_symbol.trade_intel
+    return analyze_trade_intel_from_analysis(session_symbol.analysis, question)
+
+
 def _is_today_refresh_query(lowered_query: str) -> bool:
     return any(hint in lowered_query for hint in _TODAY_REFRESH_HINTS)
 
@@ -1195,6 +1290,22 @@ def _event_today_reuse_plan(
     )
 
 
+def _event_analysis_session_reuse_plan(
+    query: str,
+    symbol: str,
+    age_minutes: int,
+) -> InteractionPlan:
+    return InteractionPlan(
+        query=" ".join(query.split()),
+        intent=InteractionIntent.EVENT_MODE,
+        symbols=(symbol.upper(),),
+        mode=AnalysisMode.DEEP,
+        engine_paths=(_analysis_session_event_reuse_engine_path(age_minutes),),
+        reason="Warm analysis session was reused for this event briefing.",
+        routing_destination=RoutingDestination.EVENT_MODE,
+    )
+
+
 def _event_stale_plan(query: str, symbol: str, age_minutes: int) -> InteractionPlan:
     return InteractionPlan(
         query=" ".join(query.split()),
@@ -1207,12 +1318,49 @@ def _event_stale_plan(query: str, symbol: str, age_minutes: int) -> InteractionP
     )
 
 
+def _analysis_session_reuse_plan(
+    plan: InteractionPlan,
+    symbols: list[str],
+    age_minutes: int,
+) -> InteractionPlan:
+    reused = ", ".join(dict.fromkeys(symbols))
+    return replace(
+        plan,
+        engine_paths=(
+            _analysis_session_reuse_engine_path(age_minutes, reused),
+            *plan.engine_paths,
+        ),
+        reason=(
+            f"Warm analysis session was reused for {reused}; missing symbols, "
+            "if any, used the existing analysis path."
+        ),
+    )
+
+
 def _reuse_today_disclosure(age_minutes: int) -> str:
     return f"Using Today state from {_minute_label(age_minutes)} ago."
 
 
 def _reuse_event_disclosure(age_minutes: int) -> str:
     return f"Using Event Mode state from {_minute_label(age_minutes)} ago."
+
+
+def _reuse_analysis_session_disclosure(age_minutes: int) -> str:
+    return f"Using analysis session from {_minute_label(age_minutes)} ago."
+
+
+def _with_analysis_session_disclosure(output: str, age_minutes: int) -> str:
+    disclosure = _interaction_sentence(_reuse_analysis_session_disclosure(age_minutes))
+    if output.startswith("Answer: "):
+        return output.replace("Answer: ", f"Answer: {disclosure}\n", 1)
+    return f"{disclosure}\n{output}"
+
+
+def _interaction_sentence(value: str) -> str:
+    clean = " ".join(value.split())
+    if not clean:
+        return ""
+    return clean if clean.endswith((".", "!", "?")) else clean + "."
 
 
 def _minute_label(age_minutes: int) -> str:
@@ -1595,6 +1743,21 @@ def _event_today_reuse_engine_path(age_minutes: int) -> str:
         "interaction.run_interaction -> today_session_cache.reuse "
         f"(age={age_minutes}m) -> event_mode.build_event_from_today -> "
         "event_mode.format_event_mode -> safety.assert_safe_response"
+    )
+
+
+def _analysis_session_event_reuse_engine_path(age_minutes: int) -> str:
+    return (
+        "interaction.run_interaction -> today_session_cache.analysis_session_reuse "
+        f"(age={age_minutes}m) -> event_mode.analyze_event_from_analysis -> "
+        "event_mode.format_event_mode -> safety.assert_safe_response"
+    )
+
+
+def _analysis_session_reuse_engine_path(age_minutes: int, symbols: str) -> str:
+    return (
+        "interaction.run_interaction -> today_session_cache.analysis_session_reuse "
+        f"(age={age_minutes}m, symbols={symbols})"
     )
 
 

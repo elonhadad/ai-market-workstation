@@ -159,6 +159,7 @@ class DailyStateResult:
     confidence_caps: tuple[str, ...] = field(default_factory=tuple)
     limitations: tuple[str, ...] = field(default_factory=tuple)
     advisory_note: str = "Research context, not an instruction to trade."
+    attention_result: DailyAttentionResult | None = None
 
 
 def analyze_daily_state(
@@ -198,6 +199,7 @@ def analyze_daily_state(
             limitations=(
                 "Current attention is unavailable; no Today baseline comparison was attempted.",
             ),
+            attention_result=attention_result,
         )
 
     if repository is None:
@@ -209,6 +211,7 @@ def analyze_daily_state(
             limitations=(
                 "No local Today baseline store was provided for comparison.",
             ),
+            attention_result=attention_result,
         )
 
     if persist_current:
@@ -224,6 +227,7 @@ def analyze_daily_state(
                     f"Today snapshot write failed: {exc}",
                     "No baseline comparison was attempted.",
                 ),
+                attention_result=attention_result,
             )
         current_snapshot = replace(current_snapshot, snapshot_id=snapshot_id)
 
@@ -239,6 +243,7 @@ def analyze_daily_state(
             answer="Today baseline is unavailable; no change read was inferred.",
             confidence_caps=("baseline_unavailable",),
             limitations=baseline_limitations,
+            attention_result=attention_result,
         )
 
     scope_limitations = _scope_mismatch_limitations(
@@ -253,6 +258,7 @@ def analyze_daily_state(
             answer="Today baseline scope differs from the current scope; no change read was inferred.",
             confidence_caps=("baseline_scope_mismatch",),
             limitations=scope_limitations,
+            attention_result=attention_result,
         )
 
     transitions = compare_daily_state_snapshots(current_snapshot, baseline_snapshot)
@@ -266,6 +272,7 @@ def analyze_daily_state(
         confidence=_result_confidence(current_snapshot),
         confidence_caps=_result_confidence_caps(current_snapshot),
         limitations=_result_limitations(current_snapshot),
+        attention_result=attention_result,
     )
 
 
@@ -732,6 +739,7 @@ def _unavailable_daily_state_result(
     confidence_caps: tuple[str, ...],
     limitations: tuple[str, ...],
     baseline_snapshot: DailyStateSnapshot | None = None,
+    attention_result: DailyAttentionResult | None = None,
 ) -> DailyStateResult:
     return DailyStateResult(
         question=question,
@@ -749,6 +757,7 @@ def _unavailable_daily_state_result(
             _result_limitations(current_snapshot)
             + limitations
         ),
+        attention_result=attention_result,
     )
 
 

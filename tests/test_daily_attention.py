@@ -652,6 +652,16 @@ class DailyAttentionOrchestrationTests(unittest.TestCase):
         self.assertIn(("DRAM", AttentionLane.PORTFOLIO_ATTENTION), lanes)
         self.assertIn(("DRAM", AttentionLane.NEAR_CONFIRMATION), lanes)
         self.assertIn(("RGTI", AttentionLane.DEVELOPING_SETUP), lanes)
+        self.assertEqual(
+            tuple(analysis.symbol for analysis in result.analysis_results),
+            ("DRAM", "RGTI"),
+        )
+        self.assertIs(result.analysis_results[0], held)
+        self.assertIs(result.analysis_results[1], watch)
+        self.assertEqual(
+            tuple(trade.symbol for trade in result.trade_intel_results),
+            ("DRAM", "RGTI"),
+        )
 
     def test_portfolio_provider_failure_fails_closed_before_watchlist_analysis(self) -> None:
         portfolio = _portfolio_result(

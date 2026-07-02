@@ -178,6 +178,7 @@ class DailyStateDataContractTests(unittest.TestCase):
                 "confidence_caps",
                 "limitations",
                 "advisory_note",
+                "attention_result",
             },
         )
 

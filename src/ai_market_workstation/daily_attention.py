@@ -133,6 +133,8 @@ class DailyAttentionResult:
     limitations: tuple[str, ...] = field(default_factory=tuple)
     advisory_note: str = "Research context, not an instruction to trade."
     symbol_states: tuple[DailyAttentionSymbolState, ...] = field(default_factory=tuple)
+    analysis_results: tuple[AnalysisResult, ...] = field(default_factory=tuple)
+    trade_intel_results: tuple[TradeIntelResult, ...] = field(default_factory=tuple)
     captured_at_utc: str = "unavailable"
     captured_at_israel: str = "unavailable"
     market_date_et: str = "unavailable"
@@ -411,6 +413,8 @@ def _analyze_daily_attention(
         portfolio_result=portfolio_result,
         limitations=limitations,
         symbol_states=symbol_states,
+        analysis_results=_ordered_analysis_results(scope, analyses),
+        trade_intel_results=_ordered_trade_intel_results(scope, trade_intel),
         captured_at_utc=captured_at_utc,
         captured_at_israel=captured_at_israel,
         market_date_et=market_date_et,
@@ -514,6 +518,8 @@ def _analyze_with_degraded_portfolio_scope(
         portfolio_result=portfolio_result,
         limitations=_dedupe(limitations + _scope_coverage_limitations(scope, analyses)),
         symbol_states=symbol_states,
+        analysis_results=_ordered_analysis_results(scope, analyses),
+        trade_intel_results=_ordered_trade_intel_results(scope, trade_intel),
         captured_at_utc=captured_at_utc,
         captured_at_israel=captured_at_israel,
         market_date_et=market_date_et,
@@ -1076,6 +1082,28 @@ def _scope_coverage_limitations(
         "Current attention data is unavailable for scoped symbols: "
         + ", ".join(missing)
         + ".",
+    )
+
+
+def _ordered_analysis_results(
+    scope: DailyAttentionScope,
+    analyses: dict[str, AnalysisResult],
+) -> tuple[AnalysisResult, ...]:
+    return tuple(
+        analyses[scoped.symbol]
+        for scoped in scope.symbols
+        if scoped.symbol in analyses
+    )
+
+
+def _ordered_trade_intel_results(
+    scope: DailyAttentionScope,
+    trade_intel: dict[str, TradeIntelResult],
+) -> tuple[TradeIntelResult, ...]:
+    return tuple(
+        trade_intel[scoped.symbol]
+        for scoped in scope.symbols
+        if scoped.symbol in trade_intel
     )
 
 
