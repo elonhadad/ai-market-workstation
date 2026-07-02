@@ -307,9 +307,14 @@ _TODAY_FOLLOW_UP_HINTS = (
     "what is data-limited",
     "what is data limited",
     "which one should i look at first",
+    "show priorities",
+    "show top priorities",
     "show top priorities again",
+    "explain limitations",
     "explain the limitations",
+    "show confidence",
     "show confidence caps",
+    "why first",
     "why the first symbol",
     "why the top one",
     "why is it first",
@@ -334,6 +339,16 @@ _TODAY_FOLLOW_UP_EXCLUSIONS = (
     "since last review",
     "since my last review",
 )
+_TODAY_TICKER_FOLLOW_UP_STOPWORDS = {
+    "moving",
+    "serious",
+    "break",
+    "broke",
+    "revive",
+    "revived",
+    "failed",
+    "failing",
+}
 
 
 def clear_today_session_cache() -> None:
@@ -1073,7 +1088,15 @@ def _looks_like_event_request(lowered_query: str) -> bool:
 def _looks_like_event_follow_up(lowered_query: str) -> bool:
     normalized = lowered_query.strip(" ?.!")
     return normalized in {
+        "why moving",
+        "why is it moving",
+        "why is this moving",
+        "why is that moving",
         "is this move serious",
+        "serious",
+        "is it serious",
+        "why is this serious",
+        "why is that serious",
         "is that serious",
         "is this serious",
         "did the setup break",
@@ -1093,6 +1116,9 @@ def _is_today_follow_up_query(lowered_query: str) -> bool:
     normalized = lowered_query.strip(" ?.!")
     if normalized in _TODAY_FOLLOW_UP_HINTS:
         return True
+    ticker_follow_up = re.match(r"^why\s+([a-z][a-z0-9.]{0,5})$", normalized)
+    if ticker_follow_up is not None:
+        return ticker_follow_up.group(1) not in _TODAY_TICKER_FOLLOW_UP_STOPWORDS
     return (
         (normalized.startswith("why ") and " first" in normalized)
         or _looks_like_today_priority_reference_follow_up(normalized)

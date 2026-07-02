@@ -715,10 +715,18 @@ class DailyAttentionOrchestrationTests(unittest.TestCase):
             ("DRAM", "MNTS"),
         )
         self.assertEqual(result.scope.symbols[0].sources, ("portfolio",))
-        self.assertIn("Live portfolio verification is unavailable.", result.limitations)
-        self.assertIn(
-            "Using last known holdings from 2026-06-22T21:00:00+03:00.",
-            result.limitations,
+        self.assertTrue(
+            any(
+                "Live portfolio verification is unavailable" in limitation
+                for limitation in result.limitations
+            )
+        )
+        self.assertTrue(
+            any(
+                "using last known holdings from 2026-06-22T21:00:00+03:00"
+                in limitation
+                for limitation in result.limitations
+            )
         )
         self.assertIn(
             "Portfolio context is based on a previously captured holdings snapshot.",
@@ -740,8 +748,8 @@ class DailyAttentionOrchestrationTests(unittest.TestCase):
             )
         )
         output = format_daily_attention(result)
-        self.assertIn("Using last known holdings from 2026-06-22T21:00:00+03:00.", output)
-        self.assertIn("Position context may be stale.", output)
+        self.assertIn("using last known holdings from 2026-06-22T21:00:00+03:00", output)
+        self.assertIn("position context may be stale", output)
 
     def test_broker_unavailable_without_snapshot_analyzes_enabled_watchlists(self) -> None:
         portfolio = _portfolio_result(
@@ -1042,7 +1050,7 @@ class DailyAttentionFormatterTests(unittest.TestCase):
         self.assertIn("Fallback candles: DRAM, MNTS.", output)
         self.assertIn("Unreliable or missing volume: DRAM, NBIS.", output)
         self.assertIn("Catalyst/news limitation: DRAM, MNTS.", output)
-        self.assertIn("Confidence caps: PI-1 portfolio, DRAM, MNTS.", output)
+        self.assertIn("Confidence blockers: portfolio read, DRAM, MNTS.", output)
         self.assertIn("Closest to confirmation: DRAM, MNTS", output)
         self.assertIn("Structurally vulnerable: MNTS", output)
         self.assertIn("Developing but low confidence: NBIS", output)
@@ -1084,7 +1092,8 @@ class DailyAttentionFormatterTests(unittest.TestCase):
             "Advisory",
         ):
             self.assertIn(f"\n\n{section}\n", expected)
-        self.assertIn("stale_data_in_portfolio:75", expected)
+        self.assertIn("portfolio data may be stale", expected)
+        self.assertNotIn("stale_data_in_portfolio:75", expected)
         self.assertIn("Research context, not an instruction to trade.", expected)
         for _ in range(10):
             self.assertEqual(format_daily_attention(result), expected)

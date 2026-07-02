@@ -36,7 +36,7 @@ class CliPortfolioPI3Tests(unittest.TestCase):
 
         self.assertEqual(exit_code, 0)
         self.assertEqual(stderr, "")
-        self.assertIn("PI-3 trend report", stdout)
+        self.assertIn("Portfolio trend report", stdout)
         self.assertIn("Snapshot context", stdout)
         self.assertIn("snapshot 3", stdout.lower())
         self.assertIn("2026-06-10T14:00:00+03:00", stdout)
@@ -50,7 +50,7 @@ class CliPortfolioPI3Tests(unittest.TestCase):
 
         self.assertEqual(exit_code, 0)
         self.assertEqual(stderr, "")
-        self.assertIn("PI-3 weekly summary report", stdout)
+        self.assertIn("Weekly portfolio summary", stdout)
         self.assertIn("week-to-date", stdout)
         self.assertIn("Review queue", stdout)
 
@@ -63,7 +63,7 @@ class CliPortfolioPI3Tests(unittest.TestCase):
 
         self.assertEqual(exit_code, 0)
         self.assertEqual(stderr, "")
-        self.assertIn("PI-3 recurring risk report", stdout)
+        self.assertIn("Recurring risk report", stdout)
         self.assertIn("support_pressure", stdout)
 
     def test_cli_health(self) -> None:
@@ -75,7 +75,7 @@ class CliPortfolioPI3Tests(unittest.TestCase):
 
         self.assertEqual(exit_code, 0)
         self.assertEqual(stderr, "")
-        self.assertIn("PI-3 health report", stdout)
+        self.assertIn("Portfolio health report", stdout)
         self.assertIn("Snapshot context", stdout)
         self.assertIn("Health score", stdout)
 
@@ -88,7 +88,7 @@ class CliPortfolioPI3Tests(unittest.TestCase):
 
         self.assertEqual(exit_code, 0)
         self.assertEqual(stderr, "")
-        self.assertIn("PI-3 review assistant report", stdout)
+        self.assertIn("Portfolio review assistant", stdout)
         self.assertIn("review snapshot", stdout.lower())
         self.assertIn("requires", stdout.lower())
 

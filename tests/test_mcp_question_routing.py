@@ -142,7 +142,7 @@ class McpQuestionRoutingTests(unittest.TestCase):
 
     def test_mcp_ask_market_reaches_daily_state(self) -> None:
         cases = (
-            ("What changed?", "no prior Daily State snapshot exists"),
+            ("What changed?", "no prior Today snapshot exists"),
             ("What became data-limited?", "No newly data-limited symbols detected."),
             (
                 "What is no longer data-limited?",
@@ -159,7 +159,7 @@ class McpQuestionRoutingTests(unittest.TestCase):
                         result = mcp_server.ask_market(question, runner=runner)
                     self.assertFalse(result.is_error)
                     self.assertTrue(result.text.startswith("Answer: "))
-                    self.assertIn("Daily State", result.text)
+                    self.assertNotIn("Daily State", result.text)
                     self.assertIn(marker, result.text)
                     self.assertNotIn("--force-portfolio", runner.commands[0])
 

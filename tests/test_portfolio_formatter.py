@@ -310,7 +310,8 @@ class PortfolioFormatterTests(unittest.TestCase):
         output = format_portfolio_analysis(portfolio_result())
 
         self.assertIn("61% - Medium confidence", output)
-        self.assertIn("Caps applied: stale_data_in_portfolio:75", output)
+        self.assertIn("portfolio data may be stale", output)
+        self.assertNotIn("stale_data_in_portfolio:75", output)
         self.assertIn("Price data is stale; ranking may have changed", output)
         self.assertIn("fallback price", output)
         self.assertIn("missing pnl", output)

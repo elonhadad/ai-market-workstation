@@ -8,6 +8,11 @@ from datetime import datetime
 
 from ai_market_workstation.analysis import analyze_with_router
 from ai_market_workstation.confidence import confidence_band
+from ai_market_workstation.confidence_wording import (
+    compress_trader_limitations,
+    format_read_quality,
+    trader_provider_label,
+)
 from ai_market_workstation.models import (
     AnalysisRequest,
     AnalysisResult,
@@ -168,7 +173,7 @@ def _analyze_portfolio_with_router(
         biggest_risk=biggest_risk,
         strongest_current_read=strongest,
         attention_first=attention_first,
-        changed_latest_session="No stored prior portfolio snapshot is available; PI-1 reports current-state rankings only.",
+        changed_latest_session="No stored prior portfolio snapshot is available; this read reports current-state rankings only.",
         limitations=tuple(_dedupe(limitations)),
         sections=sections,
         session_summary=session_summary,
@@ -542,7 +547,7 @@ def _unavailable_portfolio_result(
         coverage=0,
         caps_applied=("portfolio_unavailable",),
         penalties_applied=("missing_portfolio:-60",),
-        reason="Portfolio rankings are unavailable because the portfolio provider did not return positions.",
+        reason="Portfolio rankings are unavailable because live portfolio data did not return positions.",
     )
     sections = {
         "Portfolio summary": "Portfolio context is unavailable; no held-position rankings were inferred.",
@@ -583,10 +588,10 @@ def _no_positions_result(
         freshness=_freshness_score(positions_result.freshness),
         coverage=100,
         caps_applied=("no_positions:70",),
-        reason="Portfolio provider returned no positions, so no held-position risks were ranked.",
+        reason="Live portfolio data returned no positions, so no held-position risks were ranked.",
     )
     sections = {
-        "Portfolio summary": "No positions were returned by the portfolio provider; no held-position risks were ranked.",
+        "Portfolio summary": "No positions were returned by live portfolio data; no held-position risks were ranked.",
         "Rankings": "No rankings are available because there are no returned holdings.",
         "Confidence": f"{confidence.final_score}% - {confidence.band}. {confidence.reason}",
         "Advisory note": "This is advisory portfolio risk analysis, not an instruction to trade.",
@@ -799,7 +804,7 @@ def _portfolio_sections(
 
     summary = (
         f"{len(assessments)} held positions were ranked using broker portfolio rows and existing symbol analysis. "
-        "PI-1 reports current-state evidence rankings only; no stored prior portfolio snapshot is available."
+        "This read reports current-state evidence rankings only; no stored prior portfolio snapshot is available."
     )
     sections = {
         "Portfolio summary": summary,
@@ -807,7 +812,7 @@ def _portfolio_sections(
         "Attention first": _describe_optional_item(attention[0] if attention else None),
         "Strongest current read": _describe_optional_item(strongest),
         "What changed / latest session context": (
-            "No stored prior portfolio snapshot is available; PI-1 cannot make a true yesterday-versus-today comparison."
+            "No stored prior portfolio snapshot is available; this read cannot make a true yesterday-versus-today comparison."
         ),
         "Rankings": _rankings_section(negative=negative, positive=positive, closest=closest, stale=stale),
         "Per-position table": _positions_table(assessments),
@@ -877,7 +882,7 @@ def _limitations_section(
     limitations: tuple[str, ...],
 ) -> str:
     lines = [
-        f"Portfolio provider: {positions_result.provider}.",
+        f"Portfolio data source: {trader_provider_label(positions_result.provider)}.",
         f"Portfolio freshness: {positions_result.freshness.value.replace('_', ' ')}.",
     ]
     if limitations:
@@ -889,14 +894,19 @@ def _limitations_section(
 
 def _confidence_section(confidence: PortfolioConfidenceBreakdown) -> str:
     parts = [
-        f"{confidence.final_score}% - {confidence.band}.",
+        format_read_quality(
+            confidence.final_score,
+            confidence.band,
+            confidence.caps_applied,
+            context="Use this as a portfolio triage read, not a standalone decision.",
+        ),
         confidence.reason,
         f"Data {confidence.data}%, portfolio {confidence.portfolio}%, technical {confidence.technical}%, freshness {confidence.freshness}%, coverage {confidence.coverage}%.",
     ]
-    if confidence.caps_applied:
-        parts.append("Caps applied: " + ", ".join(confidence.caps_applied) + ".")
     if confidence.penalties_applied:
-        parts.append("Penalties applied: " + ", ".join(confidence.penalties_applied) + ".")
+        pressure = compress_trader_limitations(confidence.penalties_applied)
+        if pressure:
+            parts.append("Other pressure on confidence: " + "; ".join(pressure) + ".")
     return " ".join(parts)
 
 
@@ -1007,12 +1017,12 @@ def _assessment_limitations(
                 )
             elif semantics == "provider_previous_close_adjustment_semantics_unspecified":
                 limitations.append(
-                    "Prior-session comparison close adjustment semantics are unspecified by the provider."
+                    "Prior-session comparison close adjustment semantics are unspecified by the data source."
                 )
             if candles and candles.available and candles.provider != quote_result.provider:
                 limitations.append(
-                    "Prior-session comparison close and premarket candles come from different providers "
-                    f"({quote_result.provider}/{candles.provider})."
+                    "Prior-session comparison close and premarket candles come from different data sources "
+                    f"({trader_provider_label(quote_result.provider)}/{trader_provider_label(candles.provider)})."
                 )
     if market_value is None:
         limitations.append("Market value is unavailable; it was not treated as zero.")

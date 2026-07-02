@@ -5,6 +5,13 @@ from __future__ import annotations
 from contextlib import nullcontext
 
 from ai_market_workstation.confidence import compute_confidence
+from ai_market_workstation.confidence_wording import (
+    compress_trader_limitations,
+    format_read_quality,
+    trader_confidence_limit,
+    trader_limitation,
+    trader_provider_label,
+)
 from ai_market_workstation.config import load_finnhub_config, load_ibkr_config, load_yahoo_config
 from ai_market_workstation.contradictions import detect_contradictions
 from ai_market_workstation.explainability import build_explainability
@@ -422,13 +429,21 @@ def _data_status(data_status: DataStatus) -> str:
         news_state = f"{freshness_label(data_status.news.freshness)}, no company-specific items found"
     else:
         news_state = "unavailable"
-    limitations = "; ".join(data_status.limitations) if data_status.limitations else "No material limitations."
-    candle_provider = data_status.candles.provider if data_status.candles else "unavailable"
+    limitations = (
+        "; ".join(compress_trader_limitations(data_status.limitations))
+        if data_status.limitations
+        else "No material limitations."
+    )
+    candle_provider = (
+        trader_provider_label(data_status.candles.provider)
+        if data_status.candles
+        else "unavailable"
+    )
     candle_freshness = freshness_label(data_status.candles.freshness) if data_status.candles else "unavailable"
     return (
-        f"Price: {data_status.price.provider}, {freshness_label(data_status.price.freshness)}. "
+        f"Price: {trader_provider_label(data_status.price.provider)}, {freshness_label(data_status.price.freshness)}. "
         f"Candles: {candle_provider}, {candle_freshness}. "
-        f"News: {data_status.news.provider}, {news_state}. "
+        f"News: {trader_provider_label(data_status.news.provider)}, {news_state}. "
         f"Volume reliable: {'yes' if data_status.volume_reliable else 'no'}. "
         f"Quote extended hours available: {'yes' if data_status.quote_extended_hours_available else 'no'}. "
         f"Candle extended hours available: {'yes' if data_status.candle_extended_hours_available else 'no'}. "
@@ -460,13 +475,13 @@ def _quote_candle_consistency(data_status: DataStatus) -> str:
     difference_text = f"{difference:+.2f}" if difference is not None else "unavailable"
     quote_price_text = f"{quote_price:.2f}" if quote_price is not None else "unavailable"
     candle_close_text = f"{candle_close:.2f}" if candle_close is not None else "unavailable"
-    candle_provider = candle_result.provider if candle_result else "unavailable"
+    candle_provider = trader_provider_label(candle_result.provider) if candle_result else "unavailable"
     candle_timestamp = format_israel_time(latest.timestamp) if latest else "unavailable"
     quote_timestamp = format_israel_time(quote_result.timestamp)
     explanation = _quote_candle_mismatch_explanation(data_status, difference)
     return (
-        f"Quote provider: {quote_result.provider}. Quote timestamp Israel: {quote_timestamp}. "
-        f"Quote last price: {quote_price_text}. Candle provider: {candle_provider}. "
+        f"Quote source: {trader_provider_label(quote_result.provider)}. Quote timestamp Israel: {quote_timestamp}. "
+        f"Quote last price: {quote_price_text}. Candle source: {candle_provider}. "
         f"Latest candle timestamp Israel: {candle_timestamp}. Latest candle close: {candle_close_text}. "
         f"Difference: {difference_text}. Explanation: {explanation}"
     )
@@ -477,15 +492,15 @@ def _quote_candle_mismatch_explanation(data_status: DataStatus, difference: floa
     if data_status.price.freshness.value in {"delayed", "recent_cache", "stale_cache"}:
         reasons.append(f"quote is {freshness_label(data_status.price.freshness)}")
     if data_status.price.is_fallback:
-        reasons.append("quote is from a fallback provider")
+        reasons.append("quote is from a fallback source")
     if data_status.candles and data_status.candles.freshness.value == "historical_only":
         reasons.append("latest candle is historical")
     if data_status.candles and data_status.candles.is_fallback:
-        reasons.append("candles are from a fallback provider")
+        reasons.append("candles are from a fallback source")
     if difference is None:
         reasons.append("one side of the comparison is unavailable")
     if not reasons:
-        return "Quote and latest candle are comparable with no major provider limitation disclosed."
+        return "Quote and latest candle are comparable with no major data-source limitation disclosed."
     return "A mismatch can be expected because " + "; ".join(dict.fromkeys(reasons)) + "."
 
 
@@ -529,7 +544,7 @@ def _position_pnl(position: Position, price: float, price_provider: str) -> tupl
     if position.quantity and position.average_cost and price:
         pnl = (price - position.average_cost) * position.quantity
         pnl_pct = ((price - position.average_cost) / position.average_cost) * 100
-        return pnl, pnl_pct, f"estimated from {price_provider} price"
+        return pnl, pnl_pct, f"estimated from {trader_provider_label(price_provider)} price"
     return None, None, "unavailable"
 
 
@@ -560,8 +575,15 @@ def _non_held_context(symbol: str, portfolio_context_available: bool = True) -> 
 
 def _confidence_section(confidence: ConfidenceBreakdown, data_status: DataStatus) -> str:
     details = [
-        f"{confidence.final_score}% - {confidence.band}.",
-        confidence.reason,
+        format_read_quality(
+            confidence.final_score,
+            confidence.band,
+            confidence.caps_applied,
+            context=(
+                "Use this as a research-quality read; verify fresh price, "
+                "volume, and catalyst context before relying on it."
+            ),
+        ),
         f"Data confidence: {confidence.data}%.",
         f"News confidence: {confidence.news}%.",
         f"Technical confidence: {confidence.technical}%.",
@@ -575,13 +597,9 @@ def _confidence_section(confidence: ConfidenceBreakdown, data_status: DataStatus
     if confidence.memory is not None:
         details.append(f"Memory context confidence: {confidence.memory}%.")
     if data_status.price.is_fallback:
-        details.append("Price provider is a fallback source and should be treated as unofficial.")
+        details.append("Price source is fallback data and should be treated as unofficial.")
     if data_status.candles and data_status.candles.is_fallback:
-        details.append("Candle provider is a fallback source and should be treated as unofficial.")
-    if confidence.caps_applied:
-        details.append(f"Caps applied: {', '.join(confidence.caps_applied)}.")
-    if confidence.penalties_applied:
-        details.append(f"Penalties applied: {', '.join(confidence.penalties_applied)}.")
+        details.append("Candle source is fallback data and should be treated as unofficial.")
     not_higher = _why_confidence_not_higher(confidence, data_status)
     if not_higher:
         details.append(f"Why confidence is not higher: {not_higher}")
@@ -778,7 +796,17 @@ def _explainability_section(explainability: ExplainabilitySummary) -> str:
     support = "; ".join(explainability.supporting_evidence)
     wrong = "; ".join(explainability.why_it_may_be_wrong)
     missing = "; ".join(explainability.missing_data) or "No material missing data disclosed."
-    effects = "; ".join(explainability.confidence_effects) or "No material caps or penalties."
+    effects = (
+        "; ".join(
+            dict.fromkeys(
+                trader_confidence_limit(effect)
+                if ":" in effect or "_" in effect
+                else trader_limitation(effect)
+                for effect in explainability.confidence_effects
+            )
+        )
+        or "No material confidence blockers."
+    )
     contradictions = ("; ".join(explainability.contradictions) or "No explicit contradictions detected.").rstrip(".")
     return (
         f"Why this interpretation: {explainability.primary_interpretation} Supporting evidence: {support} "

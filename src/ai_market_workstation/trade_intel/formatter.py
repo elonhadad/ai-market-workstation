@@ -5,6 +5,8 @@ from __future__ import annotations
 import re
 
 from ai_market_workstation.confidence_wording import (
+    compress_trader_limitations,
+    format_read_quality,
     format_trader_confidence_limits,
     trader_limitation,
     trader_limitations,
@@ -41,7 +43,7 @@ def format_trade_intel(result: TradeIntelResult) -> str:
         "Session context": _format_session(result),
         "Confidence": _format_confidence(result),
         "Limitations": _format_items(
-            trader_limitations(result.limitations),
+            compress_trader_limitations(result.limitations),
             empty="No additional setup-read limitations were reported.",
         ),
         "Advisory note": result.advisory_note,
@@ -237,16 +239,17 @@ def _format_focused_evidence(
 
 def _format_focused_confidence(result: TradeIntelResult) -> str:
     lines = [
-        f"Setup confidence: {result.confidence.final_score}% — "
-        f"{result.confidence.band}.",
+        format_read_quality(
+            result.confidence.final_score,
+            result.confidence.band,
+            _confidence_limit_values(result),
+            context="Use this as a setup-quality read, not a standalone decision.",
+        ),
         f"Base analysis confidence: {result.confidence.base_score}%.",
     ]
-    cap_lines = _confidence_limit_values(result)
-    if cap_lines:
-        lines.append(format_trader_confidence_limits(cap_lines))
     if result.limitations:
         lines.append("Limitations:")
-        lines.extend(f"- {limitation}" for limitation in trader_limitations(result.limitations))
+        lines.extend(f"- {limitation}" for limitation in compress_trader_limitations(result.limitations))
     else:
         lines.append("Limitations: none reported.")
     return "\n".join(lines)
@@ -348,14 +351,14 @@ def _format_session(result: TradeIntelResult) -> str:
 def _format_confidence(result: TradeIntelResult) -> str:
     confidence = result.confidence
     lines = [
-        f"Setup confidence: {confidence.final_score}% — {confidence.band}.",
+        format_read_quality(
+            confidence.final_score,
+            confidence.band,
+            _confidence_limit_values(result),
+            context="Use this as a setup-quality read, not a standalone decision.",
+        ),
         f"Base analysis confidence: {confidence.base_score}%.",
     ]
-    cap_lines = _confidence_limit_values(result)
-    if cap_lines:
-        lines.append(format_trader_confidence_limits(cap_lines))
-    else:
-        lines.append("Confidence caps: none applied.")
     if confidence.reason:
         lines.append(f"Reason: {trader_limitation(confidence.reason)}")
     return "\n".join(lines)

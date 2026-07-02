@@ -143,10 +143,10 @@ def tool_definitions() -> list[JSON]:
             "title": "Ask Market Workstation",
             "description": (
                 "Ask the local AI Market Workstation a read-only market question. "
-                "Uses the completed question-aware ask flow for symbol analysis, MV-TIC, "
-                "multi-symbol comparison, portfolio current state, Daily State transitions, "
-                "stored-history change, PI-3 trend/review/health/recurrence, and session "
-                "questions. The result is the engine output and must remain the source of truth."
+                "Uses the completed question-aware ask flow for symbol analysis, "
+                "setup reads, multi-symbol comparison, portfolio current state, "
+                "stored change, review, health, recurring-risk, and session questions. "
+                "The result is the workstation output and must remain the source of truth."
             ),
             "inputSchema": {
                 "type": "object",
@@ -171,11 +171,9 @@ def tool_definitions() -> list[JSON]:
             "title": "Portfolio Briefing",
             "description": (
                 "Run a read-only portfolio question through the same completed question-aware "
-                "workstation ask flow as ask_market. Current-state questions reach PI-1; "
-                "Daily State transition questions reach local Daily State snapshots; historical "
-                "portfolio/ranking/PnL change reaches PI-2; trend, review, health, recurrence, "
-                "and weekly questions reach PI-3; premarket, after-hours, and extended-hours "
-                "questions reach the session workflow."
+                "workstation ask flow as ask_market. It handles current portfolio reads, "
+                "Today change questions, stored portfolio history, review, health, recurrence, "
+                "weekly summaries, premarket, after-hours, and extended-hours questions."
             ),
             "inputSchema": {
                 "type": "object",
@@ -197,7 +195,7 @@ def tool_definitions() -> list[JSON]:
             "name": "capture_portfolio_snapshot",
             "title": "Capture Portfolio Snapshot",
             "description": (
-                "Capture a PI-2 portfolio history snapshot through the existing portfolio capture CLI. "
+                "Capture a local portfolio history snapshot through the existing portfolio capture CLI. "
                 "Uses configured providers and writes only to the local SQLite history DB. "
                 "Returns snapshot id, timestamps, market date ET, position count, ranking count, and DB path."
             ),
@@ -222,7 +220,7 @@ def tool_definitions() -> list[JSON]:
             "name": "portfolio_history_status",
             "title": "Portfolio History Status",
             "description": (
-                "Show local PI-2 portfolio history metadata through the existing portfolio history CLI. "
+                "Show local portfolio history metadata through the existing portfolio history CLI. "
                 "Read-only local SQLite DB access; does not capture a new snapshot."
             ),
             "inputSchema": {
@@ -246,7 +244,7 @@ def tool_definitions() -> list[JSON]:
             "name": "portfolio_change_briefing",
             "title": "Portfolio Change Briefing",
             "description": (
-                "Compare stored PI-2 portfolio snapshots through the existing portfolio compare CLI. "
+                "Compare stored local portfolio snapshots through the existing portfolio compare CLI. "
                 "Use for yesterday, previous snapshot, and last-review portfolio change questions. "
                 "Read-only local SQLite DB access and fail-closed when no baseline exists."
             ),
@@ -266,7 +264,7 @@ def tool_definitions() -> list[JSON]:
             "name": "portfolio_trend_briefing",
             "title": "Portfolio Trend Briefing",
             "description": (
-                "Run the existing PI-3 portfolio trend CLI using stored snapshots only. "
+                "Run the existing portfolio trend CLI using stored snapshots only. "
                 "Read-only local SQLite access. No implicit snapshot capture. "
                 "No broker/provider calls. No trading, order, or action-plan output."
             ),
@@ -287,7 +285,7 @@ def tool_definitions() -> list[JSON]:
             "name": "portfolio_weekly_summary",
             "title": "Portfolio Weekly Summary",
             "description": (
-                "Run the existing PI-3 weekly summary CLI using stored snapshots only. "
+                "Run the existing weekly portfolio summary CLI using stored snapshots only. "
                 "Read-only local SQLite access. No implicit snapshot capture. "
                 "No broker/provider calls. No trading, order, or action-plan output."
             ),
@@ -301,7 +299,7 @@ def tool_definitions() -> list[JSON]:
             "name": "portfolio_recurring_risks",
             "title": "Portfolio Recurring Risks",
             "description": (
-                "Run the existing PI-3 recurring-risk CLI using stored snapshots only. "
+                "Run the existing recurring-risk CLI using stored snapshots only. "
                 "Read-only local SQLite access. No implicit snapshot capture. "
                 "No broker/provider calls. No trading, order, or action-plan output."
             ),
@@ -322,7 +320,7 @@ def tool_definitions() -> list[JSON]:
             "name": "portfolio_health_briefing",
             "title": "Portfolio Health Briefing",
             "description": (
-                "Run the existing PI-3 portfolio health CLI using stored snapshots only. "
+                "Run the existing portfolio health CLI using stored snapshots only. "
                 "Read-only local SQLite access. No implicit snapshot capture. "
                 "No broker/provider calls. No trading, order, or action-plan output."
             ),
@@ -336,7 +334,7 @@ def tool_definitions() -> list[JSON]:
             "name": "portfolio_review_briefing",
             "title": "Portfolio Review Briefing",
             "description": (
-                "Run the existing PI-3 portfolio review CLI using stored snapshots only. "
+                "Run the existing portfolio review CLI using stored snapshots only. "
                 "Read-only local SQLite access. No implicit snapshot capture. "
                 "No broker/provider calls. No trading, order, or action-plan output."
             ),
@@ -429,6 +427,9 @@ def ask_market(question: Any, *, context_symbol: Any = None, runner: Runner = su
     if isinstance(clean_context, ToolResponse):
         return clean_context
 
+    if runner is subprocess.run:
+        return _run_in_process_ask(clean_question, context_symbol=clean_context)
+
     command = build_ask_command(clean_question, context_symbol=clean_context)
     return _run_existing_ask(command, runner=runner)
 
@@ -445,6 +446,9 @@ def portfolio_briefing(question: Any = None, *, runner: Runner = subprocess.run)
         clean_question = _validate_question(question, tool_name="portfolio_briefing")
         if isinstance(clean_question, ToolResponse):
             return clean_question
+
+    if runner is subprocess.run:
+        return _run_in_process_ask(clean_question)
 
     command = build_ask_command(clean_question)
     return _run_existing_ask(command, runner=runner)
@@ -654,6 +658,35 @@ def build_pi3_portfolio_command(
 
 def _run_existing_ask(command: Sequence[str], *, runner: Runner = subprocess.run) -> ToolResponse:
     return _run_existing_cli(command, flow_name="Market workstation ask flow", runner=runner)
+
+
+def _run_in_process_ask(
+    question: str,
+    *,
+    context_symbol: str | None = None,
+) -> ToolResponse:
+    """Run the same ask flow in-process so warm Today/Event context survives MCP calls."""
+
+    providers = os.environ.get("MARKET_PROVIDERS", DEFAULT_PROVIDERS)
+    if providers not in {"configured", "mock"}:
+        providers = DEFAULT_PROVIDERS
+    config_path = os.environ.get("MARKET_CONFIG", str(DEFAULT_CONFIG))
+
+    try:
+        from ai_market_workstation.interaction import run_interaction
+
+        result = run_interaction(
+            question,
+            providers=providers,
+            config_path=config_path,
+            context_symbols=(context_symbol,) if context_symbol else (),
+        )
+    except Exception as exc:  # pragma: no cover - exact provider failures vary.
+        return ToolResponse(
+            f"Market workstation ask flow could not complete: {exc}",
+            is_error=True,
+        )
+    return ToolResponse(result.output)
 
 
 def _run_existing_portfolio_cli(command: Sequence[str], *, runner: Runner = subprocess.run) -> ToolResponse:

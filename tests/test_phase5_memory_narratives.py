@@ -89,7 +89,7 @@ class Phase5MemoryNarrativeTests(unittest.TestCase):
         result = analyze_with_mocks(AnalysisRequest("IREN", AnalysisMode.DEEP))
         output = format_analysis(result)
 
-        self.assertIn("Narrative intelligence", output)
+        self.assertIn("Narrative", output)
         self.assertIn("bitcoin-linked momentum", output)
         self.assertIn("Market memory", output)
         self.assertIn("Prior outcomes", output)
@@ -99,7 +99,7 @@ class Phase5MemoryNarrativeTests(unittest.TestCase):
         result = analyze_with_mocks(AnalysisRequest("INTC", AnalysisMode.DEEP))
         output = format_analysis(result)
 
-        self.assertIn("Explainability", output)
+        self.assertIn("Why this read may be wrong", output)
         self.assertIn("Why it may be wrong", output)
         self.assertIn("News quality", output)
         self.assertIn("semiconductor weakness", output)

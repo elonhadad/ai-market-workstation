@@ -56,7 +56,7 @@ class DailyStateEngineTests(unittest.TestCase):
         self.assertEqual(result.transitions, ())
         self.assertIn("baseline_unavailable", result.confidence_caps)
         self.assertIn(
-            "No Daily State repository was provided for baseline lookup.",
+            "No local Today baseline store was provided for comparison.",
             result.limitations,
         )
 
@@ -142,7 +142,7 @@ class DailyStateEngineTests(unittest.TestCase):
         self.assertEqual(result.transitions, ())
         self.assertIn("baseline_unavailable", result.confidence_caps)
         self.assertIn(
-            "No prior Daily State previous baseline snapshot is available.",
+            "No prior Today snapshot is available for the previous baseline.",
             result.limitations,
         )
 
@@ -158,7 +158,7 @@ class DailyStateEngineTests(unittest.TestCase):
         self.assertFalse(result.available)
         self.assertEqual(result.transitions, ())
         self.assertIn(
-            "Daily State last_review baseline is unavailable because Daily State snapshots do not store review metadata yet.",
+            "Last-review comparison is unavailable because reviewed snapshots are not marked yet.",
             result.limitations,
         )
 
@@ -180,7 +180,7 @@ class DailyStateEngineTests(unittest.TestCase):
             result.transitions[0].transition_type,
             DailyStateTransitionType.NEAR_CONFIRMATION,
         )
-        self.assertIn("RGTI: near_confirmation", result.answer)
+        self.assertIn("RGTI: near confirmation", result.answer)
 
     def test_scope_mismatch_fails_closed_with_limitation(self) -> None:
         baseline = _snapshot(
@@ -197,7 +197,7 @@ class DailyStateEngineTests(unittest.TestCase):
         self.assertEqual(result.transitions, ())
         self.assertIn("baseline_scope_mismatch", result.confidence_caps)
         self.assertIn(
-            "Daily State baseline scope symbols differ from the current scope; transitions are not comparable.",
+            "The previous Today scope used different symbols, so the change read is not comparable.",
             result.limitations,
         )
 

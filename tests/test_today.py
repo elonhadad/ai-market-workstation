@@ -165,7 +165,7 @@ class TodayCockpitTests(unittest.TestCase):
         )
         self.assertIn("no prior Today baseline", result.confidence)
         self.assertIn(
-            "No prior Today previous baseline snapshot is available.",
+            "No prior Today snapshot is available for the previous baseline.",
             result.limitations,
         )
 
@@ -203,7 +203,7 @@ class TodayCockpitTests(unittest.TestCase):
 
         self.assertIn("no prior Today baseline", output)
         self.assertIn("candle data comes from fallback or historical sources", output)
-        self.assertIn("No prior Today previous baseline snapshot is available.", output)
+        self.assertIn("No prior Today snapshot is available for the previous baseline.", output)
         self.assertIn("current attention scan analysis used fallback candles.", output)
         self.assertIn("Research context, not an instruction to trade.", output)
 
@@ -322,6 +322,7 @@ class TodayCockpitTests(unittest.TestCase):
 
     def test_followup_natural_first_references_resolve_to_top_priority(self) -> None:
         for question in (
+            "Why first?",
             "Why the first symbol?",
             "Why the top one?",
             "Why is it first?",

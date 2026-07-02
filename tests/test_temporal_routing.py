@@ -145,17 +145,17 @@ class TemporalRoutingExecutionTests(unittest.TestCase):
                 ),
                 (
                     "What changed since last week?",
-                    "PI-3 trend report",
+                    "Portfolio trend report",
                     RoutingDestination.PI3_TREND,
                 ),
                 (
                     "What risks keep recurring?",
-                    "PI-3 recurring risk report",
+                    "Recurring risk report",
                     RoutingDestination.PI3_RECURRING_RISK,
                 ),
                 (
                     "What should I review first?",
-                    "PI-3 review assistant report",
+                    "Portfolio review assistant",
                     RoutingDestination.PI3_REVIEW,
                 ),
                 (
@@ -165,7 +165,7 @@ class TemporalRoutingExecutionTests(unittest.TestCase):
                 ),
                 (
                     "Summarize my portfolio week.",
-                    "PI-3 weekly summary report",
+                    "Weekly portfolio summary",
                     RoutingDestination.PI3_WEEKLY_SUMMARY,
                 ),
             )
@@ -221,7 +221,7 @@ class TemporalRoutingExecutionTests(unittest.TestCase):
         build_router.assert_not_called()
         self.assertEqual(after, before)
         self.assertTrue(result.output.startswith("Answer: "))
-        self.assertIn("PI-3 weekly summary report", result.output)
+        self.assertIn("Weekly portfolio summary", result.output)
 
     def test_last_review_change_uses_stored_review_baseline(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:

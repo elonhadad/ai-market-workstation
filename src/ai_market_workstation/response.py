@@ -2,6 +2,12 @@
 
 from __future__ import annotations
 
+from ai_market_workstation.confidence_wording import (
+    compress_trader_limitations,
+    format_read_quality,
+    format_trader_confidence_limits,
+    trader_provider_label,
+)
 from ai_market_workstation.market_session import format_israel_time
 from ai_market_workstation.models import (
     AnalysisResult,
@@ -16,11 +22,20 @@ from ai_market_workstation.models import (
 from ai_market_workstation.safety import assert_safe_response
 
 
+_ANALYSIS_SECTION_TITLES = {
+    "Quote/candle consistency": "Price/candle check",
+    "News intelligence": "News",
+    "Narrative intelligence": "Narrative",
+    "Explainability": "Why this read may be wrong",
+    "Risk notes": "Risk context",
+}
+
+
 def format_analysis(result: AnalysisResult) -> str:
     assert_safe_response(result.sections)
     lines: list[str] = []
     for title, body in result.sections.items():
-        lines.append(title)
+        lines.append(_ANALYSIS_SECTION_TITLES.get(title, title))
         lines.append(body)
         lines.append("")
     return "\n".join(lines).rstrip()
@@ -203,7 +218,9 @@ def _format_comparison_limitations(result: PortfolioComparisonResult, *, verbose
     else:
         base = _join_clean(tuple(limitations)) + "."
     if verbose and result.confidence and result.confidence.caps_applied:
-        base += " Confidence caps: " + ", ".join(result.confidence.caps_applied) + "."
+        cap_text = format_trader_confidence_limits(result.confidence.caps_applied)
+        if cap_text:
+            base += " " + cap_text
     return base
 
 
@@ -212,7 +229,7 @@ def _format_comparison_confidence(result: PortfolioComparisonResult) -> str:
         return "Unavailable."
     parts = [f"{result.confidence.score}% - {result.confidence.band}."]
     if result.confidence.caps_applied:
-        parts.append("Caps applied: " + ", ".join(result.confidence.caps_applied) + ".")
+        parts.append(format_trader_confidence_limits(result.confidence.caps_applied))
     return " ".join(parts)
 
 
@@ -284,7 +301,7 @@ def _portfolio_session_format_sections(result: PortfolioAnalysisResult) -> dict[
     advisory_note = "Advisory-only current-session context; this is not an instruction to trade."
     if result.request.kind is PortfolioQuestionKind.PREMARKET:
         advisory_note += (
-            " Premarket movement is measured against provider-supplied prior-session comparison closes, "
+            " Premarket movement is measured against data-source prior-session comparison closes, "
             "which are not guaranteed to be literal raw final RTH trades."
         )
     return {
@@ -592,7 +609,7 @@ def _format_portfolio_risk_lenses(result: PortfolioAnalysisResult) -> str:
     symbols = {item.symbol for item in lens_items}
     parts: list[str] = []
     if len(symbols) > 1:
-        parts.append("Risk lenses disagree, so PI-1 does not force one single portfolio-risk winner.")
+        parts.append("Risk lenses disagree, so this read does not force one single portfolio-risk winner.")
     else:
         parts.append(f"Risk lenses currently point to {lens_items[0].symbol}.")
 
@@ -690,7 +707,7 @@ def _format_portfolio_positions_table(assessments: tuple[PortfolioPositionAssess
 
 def _format_portfolio_limitations(result: PortfolioAnalysisResult) -> str:
     parts = [
-        f"Portfolio provider: {result.positions_provider}.",
+        f"Portfolio data source: {trader_provider_label(result.positions_provider)}.",
         f"Portfolio freshness: {freshness_label(result.positions_freshness)}.",
     ]
     if result.positions_timestamp:
@@ -702,7 +719,11 @@ def _format_portfolio_limitations(result: PortfolioAnalysisResult) -> str:
         limitations.extend(flag.replace("_", " ") for flag in assessment.data_quality_flags)
 
     if limitations:
-        parts.append("Limitations: " + _join_clean(_dedupe_strings(limitations)) + ".")
+        parts.append(
+            "Limitations: "
+            + _join_clean(compress_trader_limitations(_dedupe_strings(limitations)))
+            + "."
+        )
     else:
         parts.append("No major portfolio-level limitations were detected.")
     return " ".join(parts)
@@ -719,9 +740,11 @@ def _format_portfolio_confidence(result: PortfolioAnalysisResult) -> str:
         ),
     ]
     if confidence.caps_applied:
-        parts.append("Caps applied: " + ", ".join(confidence.caps_applied) + ".")
+        parts.append(format_trader_confidence_limits(confidence.caps_applied))
     if confidence.penalties_applied:
-        parts.append("Penalties applied: " + ", ".join(confidence.penalties_applied) + ".")
+        penalty_summary = compress_trader_limitations(confidence.penalties_applied)
+        if penalty_summary:
+            parts.append("Other pressure on confidence: " + "; ".join(penalty_summary) + ".")
     return " ".join(part for part in parts if part)
 
 

@@ -11,6 +11,11 @@ from pathlib import Path
 from typing import Protocol
 
 from ai_market_workstation.analysis import analyze_with_router
+from ai_market_workstation.confidence_wording import (
+    compress_trader_limitations,
+    format_read_quality,
+    trader_text,
+)
 from ai_market_workstation.market_session import (
     MarketSession,
     current_market_session,
@@ -220,7 +225,7 @@ def resolve_daily_attention_scope(
 
     if max_symbols != DAILY_ATTENTION_MAX_SYMBOLS:
         raise DailyAttentionScopeError(
-            f"Daily Attention v1 uses a fixed cap of {DAILY_ATTENTION_MAX_SYMBOLS} symbols."
+            f"Today uses a fixed cap of {DAILY_ATTENTION_MAX_SYMBOLS} symbols."
         )
 
     ordered: list[str] = []
@@ -250,7 +255,7 @@ def resolve_daily_attention_scope(
 
     if len(ordered) > max_symbols:
         raise DailyAttentionScopeError(
-            f"Daily Attention scope contains {len(ordered)} unique symbols, "
+            f"Today scope contains {len(ordered)} unique symbols, "
             f"exceeding the v1 hard cap of {max_symbols}. "
             "Reduce the explicitly enabled local watchlists; no symbols were truncated."
         )
@@ -460,7 +465,7 @@ def _analyze_with_degraded_portfolio_scope(
         return _unavailable_result(
             question,
             "Live portfolio holdings are unavailable; no previous holdings "
-            "snapshot exists; no explicitly enabled Daily Attention watchlist "
+            "snapshot exists; no explicitly enabled attention watchlist "
             "symbols are available.",
             portfolio_result=portfolio_result,
             limitations=limitations,
@@ -578,7 +583,7 @@ def _build_attention_items(
                     evidence=("Existing symbol analysis is unavailable.",),
                     confidence="Confidence unavailable.",
                     limitations=(
-                        "Daily Attention could not assemble an existing analysis and MV-TIC result.",
+                        "Current attention could not assemble an existing symbol analysis and setup read.",
                     )
                     + _stale_symbol_limitations(scoped_symbol, stale_portfolio_context),
                 )
@@ -621,7 +626,7 @@ def _build_attention_items(
                         evidence=_dedupe(
                             ranking_evidence[:3]
                             + (
-                                "PI-1 identified this as attention-first, but portfolio confidence is low.",
+                                "The portfolio read flagged this as attention-first, but portfolio confidence is low.",
                                 _setup_status_evidence(trade),
                             )
                         ),
@@ -630,7 +635,7 @@ def _build_attention_items(
                             limitations
                             + ranking_limitations
                             + (
-                                "PI-1 portfolio confidence is low; the attention-first ranking is data-limited.",
+                                "Portfolio confidence is low; the attention-first ranking is data-limited.",
                             )
                         ),
                     )
@@ -709,7 +714,7 @@ def _build_symbol_states(
                     limitations=_dedupe(
                         symbol_limitations
                         + (
-                            "Daily Attention could not assemble structured MV-TIC state for this symbol.",
+                            "Current attention could not assemble structured setup state for this symbol.",
                         )
                     ),
                     provider_provenance=_dedupe(
@@ -846,9 +851,8 @@ def _load_last_known_holdings(
 
     captured_at = snapshot.captured_at_israel or snapshot.captured_at_utc
     limitations = (
-        "Live portfolio verification is unavailable.",
-        f"Using last known holdings from {captured_at}.",
-        "Position context may be stale.",
+        "Live portfolio verification is unavailable; "
+        f"using last known holdings from {captured_at}; position context may be stale.",
         "Portfolio context is based on a previously captured holdings snapshot.",
     )
     return (
@@ -1003,30 +1007,28 @@ def _setup_evidence(trade: TradeIntelResult) -> tuple[str, ...]:
 
 def _setup_status_evidence(trade: TradeIntelResult) -> str:
     return (
-        f"MV-TIC setup: {trade.setup.kind.value}; status "
+        f"Setup read: {trade.setup.kind.value}; status "
         f"{trade.setup.status.value}; direction {trade.setup.direction.value}."
     )
 
 
 def _confidence_summary(trade: TradeIntelResult) -> str:
-    parts = [
-        f"MV-TIC {trade.confidence.final_score}% - {trade.confidence.band}.",
-        f"Base analysis confidence {trade.confidence.base_score}%.",
-    ]
-    if trade.analysis_confidence_caps:
-        parts.append(
-            "Analysis caps: " + ", ".join(trade.analysis_confidence_caps) + "."
+    caps = (
+        *trade.analysis_confidence_caps,
+        *(
+            f"{cap.maximum_score}% maximum because {_lower_sentence(cap.reason)}"
+            for cap in trade.confidence.caps_applied
+        ),
+    )
+    return (
+        format_read_quality(
+            trade.confidence.final_score,
+            trade.confidence.band,
+            caps,
+            context="Use this as a setup-quality read, not a standalone decision.",
         )
-    if trade.confidence.caps_applied:
-        parts.append(
-            "MV-TIC caps: "
-            + "; ".join(
-                f"{cap.maximum_score}% maximum because {_lower_sentence(cap.reason)}"
-                for cap in trade.confidence.caps_applied
-            )
-            + "."
-        )
-    return " ".join(parts)
+        + f" Base analysis confidence {trade.confidence.base_score}%."
+    )
 
 
 def _current_session_limitations(
@@ -1071,7 +1073,7 @@ def _scope_coverage_limitations(
     if not missing:
         return ()
     return (
-        "Daily Attention analysis is unavailable for scoped symbols: "
+        "Current attention data is unavailable for scoped symbols: "
         + ", ".join(missing)
         + ".",
     )
@@ -1082,7 +1084,7 @@ def _answer(result: DailyAttentionResult) -> str:
         reason = result.limitations[0] if result.limitations else (
             "required portfolio-first scope is unavailable."
         )
-        return f"Daily Attention is unavailable: {_sentence(reason)}"
+        return f"Current attention is unavailable: {_sentence(trader_text(reason))}"
 
     unique_symbols = tuple(dict.fromkeys(item.symbol for item in result.items))
     data_limited_symbols = tuple(
@@ -1097,7 +1099,7 @@ def _answer(result: DailyAttentionResult) -> str:
         return (
             "No high-confidence attention candidate is available. "
             f"All {scoped_count} scoped symbols are data-limited; no reliable "
-            "current Daily Attention conclusion is supported."
+            "current attention conclusion is supported."
         )
 
     portfolio_items = _items_for_lane(result, AttentionLane.PORTFOLIO_ATTENTION)
@@ -1112,20 +1114,19 @@ def _answer(result: DailyAttentionResult) -> str:
     )
     if portfolio_items:
         lead = (
-            f"{portfolio_items[0].symbol} is the existing PI-1 "
-            "portfolio attention-first holding."
+            f"{portfolio_items[0].symbol} is the current portfolio name to review first."
         )
         if setup_items:
             lead += (
                 f" {len(tuple(dict.fromkeys(item.symbol for item in setup_items)))} "
-                "scoped symbol(s) also qualify for a supported MV-TIC attention lane."
+                "scoped symbol(s) also have supported setup context."
             )
         return lead
     if setup_items:
         return (
             f"{len(tuple(dict.fromkeys(item.symbol for item in setup_items)))} "
-            "scoped symbol(s) qualify for a supported MV-TIC attention lane; "
-            "no reliable PI-1 portfolio attention item is available."
+            "scoped symbol(s) have supported setup context; "
+            "no reliable portfolio-first attention item is available."
         )
     if data_limited_symbols:
         return (
@@ -1139,7 +1140,7 @@ def _answer(result: DailyAttentionResult) -> str:
         )
     return (
         "No current portfolio holding or explicitly enabled local watchlist symbol "
-        "qualifies for a supported Phase A attention lane."
+        "qualifies for a supported attention lane."
     )
 
 
@@ -1203,6 +1204,7 @@ def _format_all_data_limited_mode(
             lambda item: _item_evidence_contains(
                 item,
                 "mv-tic setup: breakdown",
+                "setup read: breakdown",
                 "direction bearish",
                 "status failed",
             ),
@@ -1272,7 +1274,7 @@ def _data_limited_reason_lines(
         for label, needles in categories
     ]
     confidence_caps = _symbols_with_confidence_caps(result, items)
-    lines.append(f"- Confidence caps: {confidence_caps}.")
+    lines.append(f"- Confidence blockers: {confidence_caps}.")
     return tuple(lines)
 
 
@@ -1302,7 +1304,7 @@ def _symbols_with_confidence_caps(
         result.portfolio_result is not None
         and result.portfolio_result.confidence.caps_applied
     ):
-        labels.append("PI-1 portfolio")
+        labels.append("portfolio read")
     labels.extend(
         item.symbol
         for item in items
@@ -1324,7 +1326,7 @@ def _candidate_symbols(
             if predicate(item)
         )
     )
-    return ", ".join(symbols) if symbols else "none identified from existing MV-TIC evidence"
+    return ", ".join(symbols) if symbols else "none identified from existing setup evidence"
 
 
 def _item_evidence_contains(
@@ -1345,11 +1347,11 @@ def _items_for_lane(
 
 
 def _format_item(item: DailyAttentionItem) -> str:
-    evidence = " ".join(_sentence(value) for value in item.evidence)
+    evidence = " ".join(_sentence(trader_text(value)) for value in item.evidence)
     source = ", ".join(item.source)
     return (
         f"- {item.symbol} [{source}]: {evidence} "
-        f"Confidence: {item.confidence}"
+        f"Confidence: {trader_text(item.confidence)}"
     )
 
 
@@ -1358,9 +1360,15 @@ def _format_confidence(result: DailyAttentionResult) -> str:
     portfolio = result.portfolio_result
     if portfolio is not None:
         confidence = portfolio.confidence
-        text = f"PI-1 portfolio confidence: {confidence.final_score}% - {confidence.band}."
         if confidence.caps_applied:
-            text += " Caps: " + ", ".join(confidence.caps_applied) + "."
+            text = "Portfolio read quality:\n" + format_read_quality(
+                confidence.final_score,
+                confidence.band,
+                confidence.caps_applied,
+                context="Use this as a portfolio triage read, not a standalone decision.",
+            )
+        else:
+            text = f"Portfolio read quality: {confidence.final_score}% - {confidence.band}."
         lines.append(text)
 
     seen: set[str] = set()
@@ -1368,7 +1376,7 @@ def _format_confidence(result: DailyAttentionResult) -> str:
         if item.symbol in seen:
             continue
         seen.add(item.symbol)
-        lines.append(f"{item.symbol}: {item.confidence}")
+        lines.append(f"{item.symbol}: {trader_text(item.confidence)}")
     return "\n".join(lines) if lines else "Confidence is unavailable."
 
 
@@ -1381,11 +1389,11 @@ def _format_limitations(result: DailyAttentionResult) -> str:
             for limitation in item.limitations
             if limitation not in global_limitations
         )
-    deduped = _dedupe(tuple(lines))
+    deduped = compress_trader_limitations(_dedupe(tuple(lines)))
     return (
-        "\n".join(f"- {_sentence(limitation)}" for limitation in deduped)
+        "\n".join(f"- {_sentence(trader_text(limitation))}" for limitation in deduped)
         if deduped
-        else "No additional Daily Attention limitations were reported."
+        else "No additional attention limitations were reported."
     )
 
 
@@ -1479,7 +1487,7 @@ def _parse_watchlist_symbols(
     )
     if index is None:
         raise DailyAttentionScopeError(
-            f"Daily Attention watchlist {name} is missing a symbols list."
+            f"Attention watchlist {name} is missing a symbols list."
         )
 
     indent, content = block[index]
@@ -1488,7 +1496,7 @@ def _parse_watchlist_symbols(
         return ()
     if inline:
         raise DailyAttentionScopeError(
-            f"Daily Attention watchlist {name} symbols must be a YAML list."
+            f"Attention watchlist {name} symbols must be a YAML list."
         )
 
     symbols: list[str] = []
@@ -1497,7 +1505,7 @@ def _parse_watchlist_symbols(
             break
         if not child.startswith("- "):
             raise DailyAttentionScopeError(
-                f"Daily Attention watchlist {name} contains an invalid symbol entry."
+                f"Attention watchlist {name} contains an invalid symbol entry."
             )
         symbol = _normalize_symbol(_yaml_scalar(child[2:]))
         if symbol not in symbols:
@@ -1535,7 +1543,7 @@ def _normalize_watchlist_name(name: str) -> str:
     clean = name.strip()
     if not _WATCHLIST_NAME_RE.fullmatch(clean):
         raise DailyAttentionScopeError(
-            f"Invalid Daily Attention watchlist name: {name!r}."
+            f"Invalid attention watchlist name: {name!r}."
         )
     return clean
 
@@ -1544,7 +1552,7 @@ def _normalize_symbol(symbol: str) -> str:
     clean = symbol.strip().upper()
     if not _SYMBOL_RE.fullmatch(clean):
         raise DailyAttentionScopeError(
-            f"Invalid Daily Attention symbol: {symbol!r}."
+            f"Invalid attention symbol: {symbol!r}."
         )
     return clean
 

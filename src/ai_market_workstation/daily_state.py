@@ -12,9 +12,11 @@ from enum import Enum
 from typing import Literal, Protocol
 
 from ai_market_workstation.confidence_wording import (
-    format_trader_confidence_limits,
+    compress_trader_limitations,
+    format_read_quality,
     trader_confidence_limit,
     trader_limitations,
+    trader_text,
 )
 from ai_market_workstation.daily_attention import (
     AttentionLane,
@@ -191,10 +193,10 @@ def analyze_daily_state(
         return _unavailable_daily_state_result(
             question=clean_question,
             current_snapshot=current_snapshot,
-            answer="Daily State is unavailable because current Daily Attention is unavailable.",
+            answer="Today change detection is unavailable because the current attention read is unavailable.",
             confidence_caps=("current_daily_attention_unavailable",),
             limitations=(
-                "Current Daily Attention is unavailable; no Daily State baseline comparison was attempted.",
+                "Current attention is unavailable; no Today baseline comparison was attempted.",
             ),
         )
 
@@ -202,10 +204,10 @@ def analyze_daily_state(
         return _unavailable_daily_state_result(
             question=clean_question,
             current_snapshot=current_snapshot,
-            answer="Daily State baseline is unavailable; no transitions were inferred.",
+            answer="Today baseline is unavailable; no change read was inferred.",
             confidence_caps=("baseline_unavailable",),
             limitations=(
-                "No Daily State repository was provided for baseline lookup.",
+                "No local Today baseline store was provided for comparison.",
             ),
         )
 
@@ -216,10 +218,10 @@ def analyze_daily_state(
             return _unavailable_daily_state_result(
                 question=clean_question,
                 current_snapshot=current_snapshot,
-                answer="Daily State is unavailable because the current snapshot could not be persisted.",
+                answer="Today change detection is unavailable because the current snapshot could not be saved.",
                 confidence_caps=("snapshot_persistence_failed",),
                 limitations=(
-                    f"Daily State repository write failed: {exc}",
+                    f"Today snapshot write failed: {exc}",
                     "No baseline comparison was attempted.",
                 ),
             )
@@ -234,7 +236,7 @@ def analyze_daily_state(
         return _unavailable_daily_state_result(
             question=clean_question,
             current_snapshot=current_snapshot,
-            answer="Daily State baseline is unavailable; no transitions were inferred.",
+            answer="Today baseline is unavailable; no change read was inferred.",
             confidence_caps=("baseline_unavailable",),
             limitations=baseline_limitations,
         )
@@ -248,7 +250,7 @@ def analyze_daily_state(
             question=clean_question,
             current_snapshot=current_snapshot,
             baseline_snapshot=baseline_snapshot,
-            answer="Daily State baseline scope differs from the current scope; no transitions were inferred.",
+            answer="Today baseline scope differs from the current scope; no change read was inferred.",
             confidence_caps=("baseline_scope_mismatch",),
             limitations=scope_limitations,
         )
@@ -373,13 +375,15 @@ def format_daily_state(result: DailyStateResult) -> str:
 def _format_daily_state_answer(result: DailyStateResult) -> str:
     if _missing_prior_snapshot(result):
         return (
-            f"{result.answer} Change detection is unavailable because no prior "
-            "Daily State snapshot exists."
+            f"{trader_text(result.answer)} Change detection is unavailable because no prior "
+            "Today snapshot exists."
         )
     focused_answer = _focused_daily_state_answer(result)
     if focused_answer is not None:
         return focused_answer
-    return result.answer
+    if result.available:
+        return _generic_daily_state_answer(result)
+    return trader_text(result.answer)
 
 
 def _missing_prior_snapshot(result: DailyStateResult) -> bool:
@@ -388,8 +392,14 @@ def _missing_prior_snapshot(result: DailyStateResult) -> bool:
     if result.baseline_snapshot is not None:
         return False
     return any(
-        limitation.startswith("No prior Daily State ")
-        and "baseline snapshot is available" in limitation
+        (
+            limitation.startswith("No prior Daily State ")
+            or limitation.startswith("No prior Today ")
+        )
+        and (
+            "baseline snapshot is available" in limitation
+            or "snapshot is available for the" in limitation
+        )
         for limitation in result.limitations
     )
 
@@ -398,9 +408,32 @@ def _format_changed_section(result: DailyStateResult) -> str:
     material = _material_transitions(result)
     if not material:
         if result.available:
-            return "No material Daily State transitions."
+            return "No material change detected."
         return "Change detection unavailable."
     return "\n".join(_format_transition_line(transition) for transition in material)
+
+
+def _generic_daily_state_answer(result: DailyStateResult) -> str:
+    material = _material_transitions(result)
+    baseline = "previous"
+    if not result.transitions:
+        return (
+            f"Today compared the current read with the {baseline} baseline "
+            "and found no comparable symbols."
+        )
+    if not material:
+        return (
+            f"Today compared the current read with the {baseline} baseline "
+            "and found no material change."
+        )
+    summary = ", ".join(
+        f"{transition.symbol}: {_transition_label(transition.transition_type)}"
+        for transition in material
+    )
+    return (
+        f"Today found {len(material)} material change(s) versus the {baseline} "
+        f"baseline: {summary}."
+    )
 
 
 def _format_transition_section(
@@ -419,7 +452,7 @@ def _format_transition_section(
 
 def _format_recheck_section(result: DailyStateResult) -> str:
     if not result.available:
-        return "Recheck unavailable until Daily State change detection is available."
+        return "Recheck unavailable until Today has a comparable baseline."
 
     transitions = tuple(
         transition
@@ -429,7 +462,7 @@ def _format_recheck_section(result: DailyStateResult) -> str:
         if transition.transition_type is transition_type
     )
     if not transitions:
-        return "No material recheck candidates from Daily State transitions."
+        return "No material recheck candidates from the current change read."
 
     return "\n".join(
         f"- {transition.symbol}: {_transition_label(transition.transition_type)}."
@@ -525,7 +558,7 @@ def _focused_recheck_answer(result: DailyStateResult) -> str:
         ),
     )
     if not transitions:
-        return "No Daily State recheck candidates detected."
+        return "No recheck candidates detected."
     items = "; ".join(
         f"{transition.symbol} {_transition_label(transition.transition_type)}"
         for transition in transitions
@@ -551,18 +584,20 @@ def _transition_symbols(
 
 
 def _format_daily_state_confidence(result: DailyStateResult) -> str:
-    lines = [f"{result.confidence}/100."]
-    if result.confidence_caps:
-        lines.append(format_trader_confidence_limits(result.confidence_caps))
-    else:
-        lines.append("Caps: none.")
-    return "\n".join(lines)
+    return format_read_quality(
+        result.confidence,
+        None,
+        result.confidence_caps,
+        context=(
+            "Use this to decide what deserves recheck; treat low-quality reads as triage only."
+        ),
+    )
 
 
 def _format_daily_state_limitations(result: DailyStateResult) -> str:
     if not result.limitations:
         return "None stated."
-    return "\n".join(f"- {limitation}" for limitation in trader_limitations(result.limitations))
+    return "\n".join(f"- {limitation}" for limitation in compress_trader_limitations(result.limitations))
 
 
 def _material_transitions(
@@ -578,19 +613,19 @@ def _material_transitions(
 def _format_transition_line(transition: DailyStateTransition) -> str:
     parts = [
         f"- {transition.symbol}: {_transition_label(transition.transition_type)}",
-        f"status {transition.current_setup_status.value}",
+        f"setup {transition.current_setup_status.value.replace('_', ' ')}",
         f"confidence {transition.confidence}/100",
     ]
     if transition.confidence_caps:
         parts.append(
-            "confidence limits "
+            "confidence blockers "
             + ", ".join(
                 trader_confidence_limit(cap)
                 for cap in transition.confidence_caps
             )
         )
     if transition.evidence:
-        parts.append("evidence " + " ".join(transition.evidence))
+        parts.append("evidence " + " ".join(trader_text(value) for value in transition.evidence))
     if transition.limitations:
         parts.append("limitations " + " ".join(trader_limitations(transition.limitations)))
     return "; ".join(parts) + "."
@@ -629,7 +664,7 @@ def _load_daily_state_baseline(
             market_date = _previous_market_date_et(current_snapshot.market_date_et)
             if market_date is None:
                 return None, (
-                    "Daily State yesterday baseline is unavailable because the current market date is unavailable.",
+                    "Yesterday's comparison is unavailable because the current market date is unavailable.",
                 )
             snapshot = repository.get_latest_snapshot_for_market_date(
                 market_date,
@@ -641,23 +676,23 @@ def _load_daily_state_baseline(
 
         if baseline == "last_review":
             return None, (
-                "Daily State last_review baseline is unavailable because Daily State snapshots do not store review metadata yet.",
+                "Last-review comparison is unavailable because reviewed snapshots are not marked yet.",
             )
     except Exception as exc:  # pragma: no cover - exact storage errors vary.
         return None, (
-            f"Daily State baseline lookup failed: {exc}",
-            "No transitions were inferred.",
+            f"Today baseline lookup failed: {exc}",
+            "No change read was inferred.",
         )
 
     return None, (
-        f"Unsupported Daily State baseline '{baseline}'.",
-        "No transitions were inferred.",
+        f"Unsupported Today baseline '{baseline}'.",
+        "No change read was inferred.",
     )
 
 
 def _missing_baseline_limitations(baseline_label: str) -> tuple[str, ...]:
     return (
-        f"No prior Daily State {baseline_label} baseline snapshot is available.",
+        f"No prior Today snapshot is available for the {baseline_label} baseline.",
     )
 
 
@@ -680,11 +715,11 @@ def _scope_mismatch_limitations(
     limitations: list[str] = []
     if current_snapshot.scope_symbols != baseline_snapshot.scope_symbols:
         limitations.append(
-            "Daily State baseline scope symbols differ from the current scope; transitions are not comparable."
+            "The previous Today scope used different symbols, so the change read is not comparable."
         )
     if current_snapshot.enabled_watchlists != baseline_snapshot.enabled_watchlists:
         limitations.append(
-            "Daily State baseline enabled watchlists differ from the current scope; transitions are not comparable."
+            "The previous Today scope used different watchlists, so the change read is not comparable."
         )
     return tuple(limitations)
 
@@ -723,7 +758,7 @@ def _daily_state_answer(
 ) -> str:
     if not transitions:
         return (
-            f"Daily State compared current Daily Attention with the {baseline} "
+            f"Today compared the current watchlist and portfolio read with the {baseline} "
             "baseline and found no comparable symbols."
         )
 
@@ -734,17 +769,17 @@ def _daily_state_answer(
     )
     if not material:
         return (
-            f"Daily State compared current Daily Attention with the {baseline} "
-            "baseline and found no material transitions."
+            f"Today compared the current read with the {baseline} baseline "
+            "and found no material change."
         )
 
     summary = ", ".join(
-        f"{transition.symbol}: {transition.transition_type.value}"
+        f"{transition.symbol}: {_transition_label(transition.transition_type)}"
         for transition in material
     )
     return (
-        f"Daily State compared current Daily Attention with the {baseline} "
-        f"baseline and found {len(material)} material transition(s): {summary}."
+        f"Today found {len(material)} material change(s) versus the {baseline} "
+        f"baseline: {summary}."
     )
 
 
@@ -821,7 +856,7 @@ def _transition_type_and_evidence(
     if current_data_limited and not baseline_data_limited:
         return (
             DailyStateTransitionType.NEWLY_DATA_LIMITED,
-            ("Current Daily State is data-limited; setup interpretation is not reliable.",),
+            ("Current read is data-limited; setup interpretation is not reliable.",),
         )
 
     if (
@@ -837,13 +872,13 @@ def _transition_type_and_evidence(
     if baseline_data_limited and not current_data_limited:
         return (
             DailyStateTransitionType.NO_LONGER_DATA_LIMITED,
-            ("Current Daily State is no longer data-limited; the symbol is analyzable again.",),
+            ("Current read is no longer data-limited; the symbol is analyzable again.",),
         )
 
     if current_data_limited or baseline_data_limited:
         return (
             DailyStateTransitionType.UNCHANGED,
-            ("Daily State remained data-limited; no reliable transition interpretation is supported.",),
+            ("The read remained data-limited; no reliable change interpretation is supported.",),
         )
 
     if (
@@ -878,7 +913,7 @@ def _transition_type_and_evidence(
 
     return (
         DailyStateTransitionType.UNCHANGED,
-        ("No material Daily State transition was detected.",),
+        ("No material change was detected.",),
     )
 
 
@@ -924,7 +959,7 @@ def _unavailable_symbol_state(
         limitations=_dedupe(
             limitations
             + (
-                "Daily Attention did not expose structured symbol state; Daily State projection is unavailable for this symbol.",
+                "Current attention did not expose structured symbol state; Today projection is unavailable for this symbol.",
             )
         ),
         provider_provenance=(),

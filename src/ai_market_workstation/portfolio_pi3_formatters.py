@@ -9,6 +9,10 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 
+from ai_market_workstation.confidence_wording import (
+    compress_trader_limitations,
+    format_read_quality,
+)
 from ai_market_workstation.models import (
     PortfolioChangeExplanationDirection,
     PortfolioChangeExplanationResult,
@@ -42,7 +46,7 @@ def format_pi3_health_report(
     snapshot: PortfolioSnapshot | None = None,
 ) -> str:
     sections = {
-        "PI-3 health report": (
+        "Portfolio health report": (
             f"Health score {health.final_score:.2f}; band {health.band}; "
             f"score version {health.score_version}."
         ),
@@ -68,7 +72,7 @@ def format_pi3_trend_report(result: PortfolioTrendResult) -> str:
     )
     no_material = tuple(trend for trend in result.metric_trends if trend.delta_available and not trend.material)
     sections = {
-        "PI-3 trend report": _trend_summary(result),
+        "Portfolio trend report": _trend_summary(result),
         "Snapshot context": _window_snapshot_context(result.window, result.independent_snapshot_ids),
         "Current-state risks": "Current-state risks are not inferred from the trend report alone.",
         "Stored-history trends": _metric_trend_lines(material_trends, empty=_trend_unavailable_or_empty(result)),
@@ -88,7 +92,7 @@ def format_pi3_recurring_risk_report(result: PortfolioRecurringRiskResult) -> st
     data_quality = tuple(risk for risk in active if risk.data_quality_driven)
     market_risks = tuple(risk for risk in active if not risk.data_quality_driven)
     sections = {
-        "PI-3 recurring risk report": _recurring_summary(result),
+        "Recurring risk report": _recurring_summary(result),
         "Snapshot context": _window_snapshot_context(result.window, result.independent_snapshot_ids),
         "Current-state risks": _recurring_risk_lines(active, empty="No active recurring risks passed severity gates."),
         "Stored-history trends": _recurring_risk_lines(market_risks, empty=_recurrence_unavailable_or_empty(result)),
@@ -105,7 +109,7 @@ def format_pi3_change_explanation_report(result: PortfolioChangeExplanationResul
     market_metrics = tuple(metric for metric in result.material_metrics if not metric.coverage_driven)
     coverage_metrics = tuple(metric for metric in result.material_metrics if metric.coverage_driven)
     sections = {
-        "PI-3 change explanation report": _change_summary(result),
+        "Change explanation report": _change_summary(result),
         "Snapshot context": _window_snapshot_context(result.window, result.independent_snapshot_ids),
         "Current-state risks": "Current-state risks are not inferred from a change explanation alone.",
         "Stored-history trends": _change_stored_history(result),
@@ -144,7 +148,7 @@ def format_pi3_weekly_summary_report(result: PortfolioWeeklySummaryResult) -> st
         if explanation.direction is PortfolioChangeExplanationDirection.COVERAGE_DRIVEN
     )
     sections = {
-        "PI-3 weekly summary report": (
+        "Weekly portfolio summary": (
             f"{result.week_label}; mode {result.summary_mode.value}; "
             f"stored snapshot count {len(result.snapshot_ids)}; independent count {len(result.independent_snapshot_ids)}."
         ),
@@ -168,7 +172,7 @@ def format_pi3_weekly_summary_report(result: PortfolioWeeklySummaryResult) -> st
 
 def format_pi3_review_assistant_report(result: PortfolioReviewAssistantResult) -> str:
     sections = {
-        "PI-3 review assistant report": (
+        "Portfolio review assistant": (
             f"Workflow {result.workflow.value}; scope {result.review_scope}; "
             f"risk-review priority basis {result.queue_priority_basis}."
         ),
@@ -577,16 +581,12 @@ def _rank_snapshot_ids(rank: PortfolioRankTrend) -> str:
 
 
 def _confidence(caps: tuple[str, ...], score: int | None) -> str:
-    parts = []
-    if score is not None:
-        parts.append(f"Confidence {score}%.")
-    else:
-        parts.append("Confidence score unavailable.")
-    if caps:
-        parts.append("Caps: " + ", ".join(caps) + ".")
-    else:
-        parts.append("Caps: none.")
-    return " ".join(parts)
+    return format_read_quality(
+        score,
+        None,
+        caps,
+        context="Use this as a portfolio review read, not as a trading instruction.",
+    )
 
 
 def _confidence_from_window(window: PortfolioTrendWindowSelection) -> int | None:
@@ -596,7 +596,7 @@ def _confidence_from_window(window: PortfolioTrendWindowSelection) -> int | None
 
 
 def _limitations(limitations: Iterable[str]) -> str:
-    values = tuple(_dedupe_strings(tuple(item for item in limitations if item)))
+    values = compress_trader_limitations(_dedupe_strings(tuple(item for item in limitations if item)))
     return _join(values) if values else "No limitations were reported."
 
 

@@ -13,7 +13,8 @@ from datetime import UTC, datetime, time, timedelta
 from typing import Callable
 
 from ai_market_workstation.confidence_wording import (
-    format_trader_confidence_limits,
+    compress_trader_limitations,
+    format_read_quality,
     trader_limitation,
 )
 from ai_market_workstation.confidence import confidence_band
@@ -146,7 +147,7 @@ class _PriorityCandidate:
 _MAX_SUMMARY_LINES = 5
 _MAX_PRIORITIES = 3
 _MAX_CHANGED_LINES = 5
-_MAX_LIMITATIONS = 5
+_MAX_LIMITATIONS = 3
 
 _LANE_PRIORITY = {
     AttentionLane.FAILED_SETUP: 0,
@@ -266,11 +267,11 @@ def format_today_follow_up(
         sections = _priority_reference_sections(result, priority_rank)
     elif symbol := _why_first_symbol(query):
         sections = _why_first_sections(result, symbol)
-    elif "show confidence caps" in lowered:
+    elif _looks_like_confidence_follow_up(lowered):
         sections = _confidence_caps_sections(result)
-    elif "explain the limitations" in lowered:
+    elif _looks_like_limitations_follow_up(lowered):
         sections = _limitations_sections(result)
-    elif "show top priorities again" in lowered or "which one should i look at first" in lowered:
+    elif _looks_like_priority_list_follow_up(lowered):
         sections = _top_priority_sections(result)
     elif "what should i recheck" in lowered:
         sections = _recheck_sections(result)
@@ -367,7 +368,7 @@ def _top_summary(
     if all_data_limited:
         summary.append("Report is data-limited across all scoped symbols.")
     elif result.confidence_caps:
-        summary.append("Report is usable with caution; confidence caps are listed below.")
+        summary.append("Report is usable with caution; the main confidence blockers are listed below.")
 
     return tuple(summary[:_MAX_SUMMARY_LINES])
 
@@ -441,19 +442,29 @@ def _confidence(result: DailyStateResult) -> str:
         parts.append("Change read: unavailable until a comparable Today baseline exists.")
 
     if result.confidence_caps:
-        parts.append(format_trader_confidence_limits(result.confidence_caps))
+        score = min(current_scores) if current_scores else None
+        parts.append(
+            format_read_quality(
+                score,
+                confidence_band(score) if score is not None else None,
+                result.confidence_caps,
+                context=(
+                    "Use Today for triage and review order; verify fresh price, "
+                    "volume, and catalyst context before leaning on the read."
+                ),
+            )
+        )
     return " ".join(parts)
 
 
 def _limitations(result: DailyStateResult) -> tuple[str, ...]:
-    translated = tuple(_today_text(trader_limitation(value)) for value in result.limitations)
+    translated = tuple(_today_text(value) for value in compress_trader_limitations(result.limitations))
     deduped = tuple(dict.fromkeys(value for value in translated if value))
     if len(deduped) <= _MAX_LIMITATIONS:
         return deduped
-    remaining = len(deduped) - (_MAX_LIMITATIONS - 1)
     return (
-        *deduped[: _MAX_LIMITATIONS - 1],
-        f"+ {remaining} additional limitation(s).",
+        *deduped[:_MAX_LIMITATIONS],
+        "Other limitations are present, but the items above are the main blockers.",
     )
 
 
@@ -628,14 +639,14 @@ def _recheck_sections(result: TodayResult) -> dict[str, str]:
 
 def _confidence_caps_sections(result: TodayResult) -> dict[str, str]:
     return {
-        "Answer": "Here are the cached Today confidence and caps.",
+        "Answer": "Here is the current read quality from the cached Today briefing.",
         "Confidence": _today_text(result.confidence),
     }
 
 
 def _limitations_sections(result: TodayResult) -> dict[str, str]:
     return {
-        "Answer": "Here are the cached Today limitations and data-quality notes.",
+        "Answer": "Here are the main blockers in the cached Today briefing.",
         "Limitations": _formatted_limitations(result),
     }
 
@@ -790,7 +801,7 @@ def _render_section(title: str, body: str) -> str:
 
 def _formatted_limitations(result: TodayResult) -> str:
     return _format_lines(
-        tuple(_today_text(trader_limitation(limitation)) for limitation in result.limitations),
+        tuple(_today_text(value) for value in compress_trader_limitations(result.limitations)),
         empty="No limitations were reported in cached Today state.",
     )
 
@@ -798,9 +809,31 @@ def _formatted_limitations(result: TodayResult) -> str:
 def _why_first_symbol(query: str) -> str:
     match = re.search(r"\bwhy\s+([A-Za-z][A-Za-z0-9.]{0,5})\s+first\b", query, re.IGNORECASE)
     if not match:
+        match = re.fullmatch(r"\s*why\s+([A-Za-z][A-Za-z0-9.]{0,5})\??\s*", query, re.IGNORECASE)
+    if not match:
         return ""
     symbol = match.group(1).upper()
     return "" if symbol in _POSITION_REFERENCE_WORDS else symbol
+
+
+def _looks_like_confidence_follow_up(lowered: str) -> bool:
+    normalized = lowered.strip(" ?.!")
+    return normalized in {"show confidence", "show confidence caps", "explain confidence", "confidence"}
+
+
+def _looks_like_limitations_follow_up(lowered: str) -> bool:
+    normalized = lowered.strip(" ?.!")
+    return normalized in {"explain limitations", "explain the limitations", "show limitations", "limitations"}
+
+
+def _looks_like_priority_list_follow_up(lowered: str) -> bool:
+    normalized = lowered.strip(" ?.!")
+    return normalized in {
+        "show priorities",
+        "show top priorities",
+        "show top priorities again",
+        "which one should i look at first",
+    }
 
 
 _POSITION_REFERENCE_WORDS = {
@@ -847,6 +880,7 @@ _PRIORITY_REFERENCE_RANKS = {
 def _priority_reference_rank(query: str) -> int | None:
     normalized = " ".join(query.lower().strip(" ?.!\t\n").split())
     if normalized in {
+        "why first",
         "why the first symbol",
         "why the first one",
         "why the top one",
@@ -1004,12 +1038,21 @@ def _cap_label(cap: str) -> str:
 def _today_text(value: str) -> str:
     return (
         value.replace("MV-TIC setup read", "setup read")
+        .replace("MV-TIC setup:", "Setup read:")
+        .replace("MV-TIC caps:", "Setup confidence blockers:")
+        .replace("Analysis caps:", "Analysis confidence blockers:")
+        .replace("current Daily Attention", "current attention scan")
         .replace("Daily State", "Today")
         .replace("Daily Attention", "current attention scan")
         .replace("MV-TIC", "setup read")
+        .replace("setup read caps:", "setup confidence blockers:")
         .replace("PI-1", "portfolio context")
         .replace("PI-2", "stored portfolio history")
         .replace("PI-3", "portfolio review")
+        .replace("material transition(s)", "material change(s)")
+        .replace("material transitions", "material changes")
+        .replace("transitions were inferred", "changes were inferred")
+        .replace("current current attention scan", "current attention scan")
     )
 
 

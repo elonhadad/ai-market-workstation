@@ -12,6 +12,7 @@ from collections.abc import Iterable
 
 
 _SCORE_SUFFIX_RE = re.compile(r":(?P<score>\d{1,3})$")
+_RAW_CAP_IN_TEXT_RE = re.compile(r"\b[a-z][a-z0-9_]*:\d{1,3}\b")
 _MAXIMUM_RE = re.compile(r"(?P<score>\d{1,3})%\s+maximum", re.IGNORECASE)
 
 
@@ -64,6 +65,81 @@ def trader_limitations(values: Iterable[str]) -> tuple[str, ...]:
             if limitation
         )
     )
+
+
+def compress_trader_limitations(
+    values: Iterable[str],
+    *,
+    max_items: int = 3,
+    overflow: str = "Other limitations are present, but the items above are the main blockers.",
+) -> tuple[str, ...]:
+    """Return the primary trader-readable limitations without repeated causes."""
+
+    primary: list[str] = []
+    seen_keys: set[str] = set()
+    total = 0
+    for value in values:
+        if not value:
+            continue
+        total += 1
+        limitation = trader_limitation(value)
+        key = _limitation_key(limitation)
+        if key in seen_keys:
+            continue
+        seen_keys.add(key)
+        primary.append(limitation)
+    if len(primary) <= max_items:
+        return tuple(primary)
+    return (*primary[:max_items], overflow)
+
+
+def trader_text(value: str) -> str:
+    """Hide internal engine names in otherwise-normal user-facing text."""
+
+    return _public_text(value)
+
+
+def trader_provider_label(provider: str | None) -> str:
+    """Translate provider identifiers into product-language provenance."""
+
+    normalized = (provider or "").strip().lower().replace("-", "_")
+    if not normalized:
+        return "unavailable"
+    if "yahoo" in normalized:
+        return "fallback market data"
+    if "ibkr" in normalized or "interactive" in normalized:
+        return "broker market data"
+    if "finnhub" in normalized:
+        return "news feed"
+    if "mock" in normalized:
+        return "test market data"
+    if "fallback" in normalized:
+        return "fallback market data"
+    return provider.replace("_", " ")
+
+
+def format_read_quality(
+    score: int | None,
+    band: str | None,
+    blockers: Iterable[str] = (),
+    *,
+    context: str = "Use this as a triage read, then verify fresh price, volume, and chart context before relying on it.",
+) -> str:
+    """Render confidence as a trader-facing read-quality block."""
+
+    if score is None:
+        lines = ["Read quality: unavailable."]
+    else:
+        lines = [f"Read quality: {score}% - {band}."] if band else [f"Read quality: {score}%."]
+    blocker_text = format_trader_confidence_limits(blockers).replace(
+        "Confidence is limited mainly because:",
+        "Main confidence blockers:",
+        1,
+    )
+    if blocker_text:
+        lines.append(blocker_text)
+    lines.append(f"How to use this: {context}")
+    return "\n".join(lines)
 
 
 def _extract_reason_and_score(value: str) -> tuple[str, str | None]:
@@ -148,8 +224,12 @@ def _plain_reason(value: str) -> str:
         return "data providers disagree materially"
     if "technical levels" in normalized:
         return "technical levels are incomplete"
+    if "technicalanalysis" in normalized:
+        return "technical chart context is incomplete"
+    if "phase 2" in normalized:
+        return "the current setup read does not include that confirmation history"
 
-    if "portfolio unavailable" in normalized:
+    if "portfolio unavailable" in normalized or "live portfolio verification is unavailable" in normalized:
         return "live portfolio context is unavailable"
     if "portfolio context is based on" in normalized:
         return "portfolio context is based on a prior local snapshot"
@@ -194,18 +274,55 @@ def _looks_like_raw_cap(value: str) -> bool:
     return bool(_SCORE_SUFFIX_RE.search(raw)) or "_" in raw
 
 
+def _limitation_key(value: str) -> str:
+    normalized = _normalize(value)
+    if any(marker in normalized for marker in ("portfolio", "position context", "holdings")):
+        return "portfolio_context"
+    if any(marker in normalized for marker in ("volume", "fresh volume")):
+        return "volume"
+    if any(marker in normalized for marker in ("price", "quote", "stale", "delayed")):
+        return "price"
+    if any(marker in normalized for marker in ("candle", "historical")):
+        return "candles"
+    if any(marker in normalized for marker in ("news", "catalyst")):
+        return "catalyst"
+    if any(marker in normalized for marker in ("support", "resistance", "anchor", "invalidation")):
+        return "setup_structure"
+    if any(marker in normalized for marker in ("concentration", "correlation")):
+        return "portfolio_context"
+    return normalized
+
+
 def _public_text(value: str) -> str:
-    return " ".join(
+    clean = " ".join(
         value.replace("MV-TIC setup read", "setup read")
+        .replace("MV-TIC setup:", "Setup read:")
+        .replace("MV-TIC caps:", "Setup confidence blockers:")
+        .replace("Analysis caps:", "Analysis confidence blockers:")
+        .replace("TechnicalAnalysis", "technical chart context")
+        .replace("Phase 2", "current setup read")
+        .replace("current Daily Attention", "current attention scan")
         .replace("Current Daily Attention", "Current attention scan")
         .replace("Daily State", "Today")
         .replace("Daily Attention", "current attention scan")
         .replace("MV-TIC", "setup read")
+        .replace("setup read caps:", "setup confidence blockers:")
         .replace("PI-1", "portfolio context")
         .replace("PI-2", "stored portfolio history")
         .replace("PI-3", "portfolio review")
+        .replace("material transition(s)", "material change(s)")
+        .replace("material transitions", "material changes")
+        .replace("transitions were inferred", "changes were inferred")
+        .replace("transitions are not comparable", "changes are not comparable")
+        .replace(
+            "No prior Today previous baseline snapshot is available.",
+            "No prior Today snapshot is available for the previous baseline.",
+        )
+        .replace("current current attention scan", "current attention scan")
+        .replace("Current current attention scan", "Current attention scan")
         .split()
     )
+    return _RAW_CAP_IN_TEXT_RE.sub(lambda match: trader_confidence_limit(match.group(0)), clean)
 
 
 def _normalize(value: str) -> str:

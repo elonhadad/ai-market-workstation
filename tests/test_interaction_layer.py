@@ -381,7 +381,7 @@ class InteractionExecutionTests(unittest.TestCase):
         self.assertIn("\n\nEvidence:", result.output)
         self.assertIn("\n\nConfidence:", result.output)
         self.assertIn("\n\nLimitations:", result.output)
-        self.assertIn("Setup confidence", result.output)
+        self.assertIn("Read quality", result.output)
         self.assertNotIn("MV-TIC confidence", result.output)
         self.assertNotIn("Data status\n", result.output)
         validate_advisory_text(result.output)
@@ -523,7 +523,7 @@ class InteractionExecutionTests(unittest.TestCase):
         self.assertEqual(result.plan.intent, InteractionIntent.DAILY_STATE)
         self.assertIsNotNone(result.daily_state_result)
         self.assertFalse(result.daily_state_result.available)
-        self.assertIn("no prior Daily State snapshot exists", result.output)
+        self.assertIn("no prior Today snapshot exists", result.output)
         self.assertIn("no prior Today baseline is available", result.output)
         self.assertNotIn("baseline_unavailable", result.output)
         self.assertIn("DailyStateStore.insert_snapshot", result.plan.engine_paths[0])
@@ -551,7 +551,7 @@ class InteractionExecutionTests(unittest.TestCase):
         self.assertTrue(second.daily_state_result.available)
         self.assertIsNotNone(second.daily_state_result.baseline_snapshot)
         self.assertNotIn("baseline_unavailable", second.output)
-        self.assertIn("Daily State compared current Daily Attention", second.output)
+        self.assertIn("Today compared the current read", second.output)
 
     def test_today_cockpit_runs_through_existing_ask_path(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -798,8 +798,52 @@ class InteractionExecutionTests(unittest.TestCase):
         self.assertIn("Using Event Mode state from 0 minutes ago.", second.output)
         self.assertIn("No supported explanation is currently available", second.output)
         self.assertIn("Evidence:", second.output)
-        self.assertNotIn("What happened:", second.output)
-        self.assertIn("event_session_cache.reuse", second.plan.engine_paths[0])
+
+    def test_generic_event_followups_win_over_warm_today_cache(self) -> None:
+        now = datetime(2026, 6, 29, 14, 0, tzinfo=UTC)
+        today_cache = TodaySessionCache(clock=lambda: now)
+        event_cache = EventSessionCache(clock=lambda: now)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "daily_state.sqlite"
+            run_interaction(
+                "Today",
+                providers="mock",
+                daily_state_db_path=db_path,
+                today_session_cache=today_cache,
+                event_session_cache=event_cache,
+            )
+            run_interaction(
+                "What happened to DRAM?",
+                providers="mock",
+                daily_state_db_path=db_path,
+                today_session_cache=today_cache,
+                event_session_cache=event_cache,
+            )
+            with patch.object(interaction_module, "analyze_with_mocks") as patched:
+                moving = run_interaction(
+                    "Why moving?",
+                    providers="mock",
+                    daily_state_db_path=db_path,
+                    today_session_cache=today_cache,
+                    event_session_cache=event_cache,
+                )
+                serious = run_interaction(
+                    "Serious?",
+                    providers="mock",
+                    daily_state_db_path=db_path,
+                    today_session_cache=today_cache,
+                    event_session_cache=event_cache,
+                )
+
+        patched.assert_not_called()
+        self.assertEqual(moving.plan.intent, InteractionIntent.EVENT_MODE)
+        self.assertEqual(serious.plan.intent, InteractionIntent.EVENT_MODE)
+        self.assertIn("Using Event Mode state from 0 minutes ago.", moving.output)
+        self.assertIn("Using Event Mode state from 0 minutes ago.", serious.output)
+        self.assertNotIn("MOVING is not currently", moving.output)
+        self.assertNotIn("What happened:", moving.output)
+        self.assertIn("event_session_cache.reuse", moving.plan.engine_paths[0])
 
     def test_event_followup_without_symbol_uses_latest_warm_event(self) -> None:
         now = datetime(2026, 6, 29, 14, 0, tzinfo=UTC)
@@ -1098,7 +1142,7 @@ class InteractionExecutionTests(unittest.TestCase):
         result = run_interaction("Quick read on MU", providers="mock", degraded=True)
 
         self.assertIn("degraded mode", result.output)
-        self.assertIn("fallback provider", result.output)
+        self.assertIn("fallback market data", result.output)
         self.assertIn("Confidence", result.output)
 
     def test_safety_violations_from_engine_are_not_suppressed(self) -> None:

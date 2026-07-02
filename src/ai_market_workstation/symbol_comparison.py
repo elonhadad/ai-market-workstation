@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from ai_market_workstation.confidence_wording import (
+    compress_trader_limitations,
     format_trader_confidence_limits,
     trader_limitations,
 )
@@ -453,4 +454,7 @@ def _format_invalidations(
 def _format_limitations(result: SymbolComparisonResult) -> str:
     if not result.limitations:
         return "No additional comparison limitations were reported."
-    return "\n".join(f"- {limitation}" for limitation in result.limitations)
+    return "\n".join(
+        f"- {limitation}"
+        for limitation in compress_trader_limitations(result.limitations)
+    )

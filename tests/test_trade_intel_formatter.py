@@ -165,7 +165,7 @@ class TradeIntelFormatterContractTests(unittest.TestCase):
             confidence_score=90,
         )
         self.assertTrue(result.confidence.caps_applied)
-        self.assertIn("Confidence is limited mainly because:", output)
+        self.assertIn("Main confidence blockers:", output)
         self.assertIn("price data is delayed (confidence cap: 85%)", output)
         self.assertIn("volume confirmation is incomplete (confidence cap: 60%)", output)
         self.assertNotIn("delayed_price:85", output)
@@ -385,7 +385,7 @@ class FocusedTradeIntelFormatterTests(unittest.TestCase):
             TradeIntelQuestionFocus.SETUP,
         )
 
-        self.assertIn("Confidence is limited mainly because:", output)
+        self.assertIn("Main confidence blockers:", output)
         self.assertIn("price data is stale or cached (confidence cap: 65%)", output)
         self.assertNotIn("stale_cache_primary_source:65", output)
         self.assertIn("Limitations:", output)

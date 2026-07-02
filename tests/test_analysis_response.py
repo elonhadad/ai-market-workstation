@@ -66,7 +66,7 @@ class AnalysisResponseTests(unittest.TestCase):
             "yahoo_fallback",
         )
 
-        self.assertIn("Estimated PnL: +5.94 (+0.6%, estimated from yahoo_fallback price).", output)
+        self.assertIn("Estimated PnL: +5.94 (+0.6%, estimated from fallback market data price).", output)
         self.assertIn("giving back open gains", output)
         self.assertIn("Concentration: unavailable", output)
 
@@ -89,7 +89,7 @@ class AnalysisResponseTests(unittest.TestCase):
             "ibkr",
         )
 
-        self.assertIn("Estimated PnL: -10.98 (-1.1%, estimated from ibkr price).", output)
+        self.assertIn("Estimated PnL: -10.98 (-1.1%, estimated from broker market data price).", output)
         self.assertIn("further downside rather than giving back gains", output)
 
     def test_non_held_symbol_uses_watchlist_framing(self) -> None:
@@ -122,8 +122,8 @@ class AnalysisResponseTests(unittest.TestCase):
         self.assertIn("Current Israel time:", output)
         self.assertIn("Current ET time:", output)
         self.assertIn("Current market session:", output)
-        self.assertIn("Quote/candle consistency", output)
-        self.assertIn("Quote provider:", output)
+        self.assertIn("Price/candle check", output)
+        self.assertIn("Quote source:", output)
         self.assertIn("Quote timestamp Israel:", output)
         self.assertIn("Latest candle timestamp Israel:", output)
         self.assertIn("Latest candle close:", output)
@@ -135,8 +135,8 @@ class AnalysisResponseTests(unittest.TestCase):
         output = format_analysis(result)
         self.assertTrue(result.is_held)
         self.assertIn("degraded mode", output)
-        self.assertIn("mock_yahoo_fallback", output)
-        self.assertIn("fallback provider", output)
+        self.assertIn("fallback market data", output)
+        self.assertIn("fallback", output.lower())
         self.assertLessEqual(result.confidence.final_score, 65)
 
     def test_response_shape_contains_required_sections(self) -> None:

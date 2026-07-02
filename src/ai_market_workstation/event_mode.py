@@ -13,14 +13,18 @@ from datetime import UTC, datetime, timedelta
 from typing import Callable
 
 from ai_market_workstation.confidence_wording import (
+    compress_trader_limitations,
+    format_read_quality,
     format_trader_confidence_limits,
     trader_limitations,
+    trader_provider_label,
 )
 from ai_market_workstation.market_session import (
     MarketSession,
     current_market_session,
 )
 from ai_market_workstation.models import AnalysisResult, Freshness
+from ai_market_workstation.response import freshness_label
 from ai_market_workstation.safety import (
     assert_safe_response,
     validate_trade_intel_text,
@@ -164,7 +168,7 @@ def build_event_from_today(
         answer=_today_answer(question, clean_symbol, priority, setup_failed, setup_revived),
         what_happened=(
             _today_text(priority),
-            "This came from the warm Today briefing; no provider refresh was run.",
+            "This came from the warm Today briefing; no live refresh was run.",
         ),
         why_it_matters=(
             f"{clean_symbol} is currently in the cached Today top priorities.",
@@ -238,7 +242,7 @@ def format_event_mode(result: EventModeResult) -> str:
         "Setup read": _format_lines(result.setup_read),
         "Confidence": result.confidence,
         "Limitations": _format_lines(
-            trader_limitations(result.limitations),
+            compress_trader_limitations(result.limitations),
             empty="No major limitations were reported.",
         ),
         "Recheck": _format_lines(result.recheck),
@@ -386,7 +390,8 @@ def _fresh_what_happened(
     quote = analysis.data_status.price
     if quote.available and quote.data is not None:
         lines.append(
-            f"Price snapshot is available from {quote.provider}; freshness is {quote.freshness.value}."
+            "Price snapshot is available from "
+            f"{trader_provider_label(quote.provider)}; freshness is {freshness_label(quote.freshness)}."
         )
     else:
         lines.append("Current price move cannot be validated because price data is unavailable.")
@@ -420,8 +425,13 @@ def _fresh_why_it_matters(
     lines: list[str] = []
     if analysis.is_held:
         if analysis.position is not None:
+            exposure = (
+                f"{analysis.position.concentration_pct:.1f}%"
+                if analysis.position.concentration_pct > 0
+                else "unavailable"
+            )
             lines.append(
-                f"{analysis.symbol} is held; portfolio exposure is {analysis.position.concentration_pct:.1f}%."
+                f"{analysis.symbol} is held; portfolio exposure is {exposure}."
             )
         else:
             lines.append(f"{analysis.symbol} is marked as held, but position details are unavailable.")
@@ -474,16 +484,23 @@ def _fresh_confidence(
     trade_intel: TradeIntelResult,
 ) -> str:
     parts = [
-        f"Event read uses setup confidence {trade_intel.confidence.final_score}% — {trade_intel.confidence.band}.",
+        format_read_quality(
+            trade_intel.confidence.final_score,
+            trade_intel.confidence.band,
+            (
+                *analysis.confidence.caps_applied,
+                *(
+                    f"{cap.maximum_score}% maximum because {cap.reason}"
+                    for cap in trade_intel.confidence.caps_applied
+                ),
+            ),
+            context=(
+                "Use this as an incident triage read; verify fresh price, "
+                "volume, and catalyst evidence before treating the move as explained."
+            ),
+        ),
         f"Base analysis confidence: {analysis.confidence.final_score}% — {analysis.confidence.band}.",
     ]
-    caps = list(analysis.confidence.caps_applied)
-    caps.extend(
-        f"{cap.maximum_score}% maximum because {cap.reason}"
-        for cap in trade_intel.confidence.caps_applied
-    )
-    if caps:
-        parts.append(format_trader_confidence_limits(dict.fromkeys(caps)))
     return " ".join(parts)
 
 
@@ -509,7 +526,7 @@ def _fresh_limitations(
     if not limitations:
         return ()
     return tuple(
-        dict.fromkeys(_today_text(item) for item in trader_limitations(limitations) if item)
+        dict.fromkeys(_today_text(item) for item in compress_trader_limitations(limitations) if item)
     )
 
 
@@ -565,7 +582,7 @@ def _focused_event_sections(
         "Evidence": _format_lines(evidence, empty="No focused cached event evidence is available."),
         "Confidence": _today_text(result.confidence),
         "Limitations": _format_lines(
-            tuple(_today_text(value) for value in trader_limitations(result.limitations)),
+            tuple(_today_text(value) for value in compress_trader_limitations(result.limitations)),
             empty="No major limitations were reported.",
         ),
         "Recheck": _format_lines(result.recheck),
@@ -586,7 +603,7 @@ def _why_moving_answer_and_evidence(
                 "catalyst",
                 "price snapshot",
                 "warm Today",
-                "provider refresh",
+                "live refresh",
             ),
         )
         + _lines_matching(
@@ -820,7 +837,12 @@ def _asks_why_moving(lowered: str) -> bool:
     return (
         "why is" in lowered
         and "moving" in lowered
-    ) or "why is this moving" in lowered or "why is it moving" in lowered
+    ) or lowered.strip(" ?.!") in {
+        "why moving",
+        "why is this moving",
+        "why is it moving",
+        "why is that moving",
+    }
 
 
 def _asks_serious(lowered: str) -> bool:
@@ -850,12 +872,21 @@ def _strip_symbol_prefix(symbol: str, value: str) -> str:
 def _today_text(value: str) -> str:
     return (
         value.replace("MV-TIC setup read", "setup read")
+        .replace("MV-TIC setup:", "Setup read:")
+        .replace("MV-TIC caps:", "Setup confidence blockers:")
+        .replace("Analysis caps:", "Analysis confidence blockers:")
+        .replace("current Daily Attention", "current attention scan")
         .replace("Daily State", "Today")
         .replace("Daily Attention", "current attention scan")
         .replace("MV-TIC", "setup read")
+        .replace("setup read caps:", "setup confidence blockers:")
         .replace("PI-1", "portfolio context")
         .replace("PI-2", "stored portfolio history")
         .replace("PI-3", "portfolio review")
+        .replace("material transition(s)", "material change(s)")
+        .replace("material transitions", "material changes")
+        .replace("transitions were inferred", "changes were inferred")
+        .replace("current current attention scan", "current attention scan")
     )
 
 

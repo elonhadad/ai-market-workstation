@@ -35,8 +35,8 @@ class Phase3AnalysisTests(unittest.TestCase):
         result = analyze_with_mocks(AnalysisRequest("PYPL", AnalysisMode.FAST, degraded=True))
         output = format_analysis(result)
         self.assertIn("fallback", output.lower())
-        self.assertIn("Caps applied:", output)
-        self.assertIn("Penalties applied:", output)
+        self.assertIn("Main confidence blockers:", output)
+        self.assertIn("Why confidence is not higher:", output)
         self.assertLessEqual(result.confidence.final_score, 75)
 
 

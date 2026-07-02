@@ -124,7 +124,8 @@ class PortfolioHistoryComparisonFormatterTests(unittest.TestCase):
         output = format_portfolio_comparison(result, verbose=True)
 
         self.assertIn("Confidence model version mismatch caps comparison confidence", output)
-        self.assertIn("Caps applied: confidence_model_mismatch:60", output)
+        self.assertIn("confidence model mismatch (confidence cap: 60%)", output)
+        self.assertNotIn("confidence_model_mismatch:60", output)
 
     def test_no_forbidden_trading_language(self) -> None:
         output = format_portfolio_comparison(_comparison_result()).lower()

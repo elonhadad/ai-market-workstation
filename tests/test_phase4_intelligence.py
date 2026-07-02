@@ -104,7 +104,7 @@ class Phase4IntelligenceTests(unittest.TestCase):
     def test_analysis_includes_sector_contradiction_and_news_explanation(self) -> None:
         result = analyze_with_mocks(AnalysisRequest("INTC", AnalysisMode.DEEP))
         output = format_analysis(result)
-        self.assertIn("News intelligence", output)
+        self.assertIn("News", output)
         self.assertIn("Generic/low-relevance items: 1", output)
         self.assertIn("Contradictions", output)
         self.assertIn("no strong company-specific news catalyst", output)
